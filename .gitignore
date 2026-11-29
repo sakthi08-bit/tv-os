@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+updates/NovaTV-Update*
+updates/SHA256SUMS*
+

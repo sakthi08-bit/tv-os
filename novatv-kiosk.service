@@ -20,7 +20,8 @@ StandardOutput=journal
 ExecStart=/usr/bin/startx /usr/bin/openbox-session -- :0 vt1 -keeptty -nocursor
 Restart=always
 RestartSec=2
-MemoryMax=260M
+MemoryHigh=280M
+MemoryMax=340M
 
 [Install]
 WantedBy=graphical.target

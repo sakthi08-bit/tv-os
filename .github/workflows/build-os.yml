@@ -1,8 +1,6 @@
 name: Build NovaTV OS Image (Pi Zero 2 W)
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:

@@ -1,0 +1,132 @@
+name: Build NovaTV Incremental Update Package
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-update:
+    name: Build & Verify NovaTV-Update.tar.gz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Node dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Compile production frontend assets
+        run: |
+          START_TS=$(date +%s)
+          echo "BUILD_START_TS=${START_TS}" >> "$GITHUB_ENV"
+          npm run build
+
+      - name: Run syntax, TypeScript, and Chromium sandbox checks
+        run: |
+          npm run lint
+          node --check public-tv/app.js
+          python3 -m py_compile backend/server.py
+          bash -n kiosk.sh updates/build-update-package.sh updates/install-novatv-update.sh updates/deploy-novatv-update.sh updates/measure-device-perf.sh
+          if grep -q -- '--no-sandbox' kiosk.sh; then
+            echo "ERROR: Chromium --no-sandbox must NOT be enabled!" >&2
+            exit 1
+          fi
+
+      - name: Package signed NovaTV-Update.tar.gz and checksums
+        env:
+          NOVATV_SIGNING_PRIVATE_KEY: ${{ secrets.NOVATV_SIGNING_PRIVATE_KEY }}
+          OUTPUT_DIR: ${{ runner.temp }}/novatv-update-out
+          BUILD_FRONTEND: "0"
+        run: |
+          chmod +x updates/build-update-package.sh updates/install-novatv-update.sh updates/deploy-novatv-update.sh updates/measure-device-perf.sh
+          ./updates/build-update-package.sh
+          cp updates/install-novatv-update.sh updates/Deploy-NovaTVUpdate.ps1 updates/deploy-novatv-update.sh "${OUTPUT_DIR}/"
+          ELAPSED=$(( $(date +%s) - BUILD_START_TS ))
+          echo "Total incremental workflow build elapsed: ${ELAPSED}s"
+          if [ "${ELAPSED}" -ge 120 ]; then
+            echo "ERROR: Incremental build took ${ELAPSED}s (exceeded 120s budget)." >&2
+            exit 1
+          fi
+
+      - name: Verify bundle signatures, installer, preservation, and rollback
+        run: |
+          OUT="${{ runner.temp }}/novatv-update-out"
+          (cd "${OUT}" && sha256sum -c SHA256SUMS)
+          openssl dgst -sha256 -verify "${OUT}/NovaTV-Update.pub.pem" -signature "${OUT}/SHA256SUMS.sig" "${OUT}/SHA256SUMS"
+          openssl dgst -sha256 -verify "${OUT}/NovaTV-Update.pub.pem" -signature "${OUT}/NovaTV-Update.manifest.sig" "${OUT}/NovaTV-Update.manifest.json"
+
+          MOCK_ROOT="$(mktemp -d)"
+          trap 'rm -rf "${MOCK_ROOT}"' EXIT
+          mkdir -p \
+            "${MOCK_ROOT}/opt/novatv-os/public-tv" \
+            "${MOCK_ROOT}/opt/novatv-os/backend" \
+            "${MOCK_ROOT}/opt/novatv-os/src/assets/images" \
+            "${MOCK_ROOT}/etc/systemd/system" \
+            "${MOCK_ROOT}/etc/NetworkManager/system-connections" \
+            "${MOCK_ROOT}/etc/wpa_supplicant" \
+            "${MOCK_ROOT}/var/lib/bluetooth/AA:BB:CC:DD:EE:FF" \
+            "${MOCK_ROOT}/var/lib/novatv"
+
+          echo "old-server" > "${MOCK_ROOT}/opt/novatv-os/backend/server.py"
+          echo "old-ui" > "${MOCK_ROOT}/opt/novatv-os/public-tv/index.html"
+          touch "${MOCK_ROOT}/opt/novatv-os/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg"
+          printf "[connection]\nid=HomeWiFi\n" > "${MOCK_ROOT}/etc/NetworkManager/system-connections/HomeWiFi.nmconnection"
+          printf "network={ssid=\"HomeWiFi\"}\n" > "${MOCK_ROOT}/etc/wpa_supplicant/wpa_supplicant.conf"
+          printf "[LinkKey]\nKey=DEADBEEF\n" > "${MOCK_ROOT}/var/lib/bluetooth/AA:BB:CC:DD:EE:FF/info"
+          printf '{"activeProfileId":"jio-stb","profiles":[{"id":"jio-stb","mappings":{"KEY_SELECT":"nav:select","KEY_INFO":"nav:menu"}}]}\n' > "${MOCK_ROOT}/var/lib/novatv/remote-profiles.json"
+          printf '{"version":"1.0.0","wallpaper":"/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg","accentColor":"#ff5500","apps":[{"id":"custom-app","name":"Custom"}]}\n' > "${MOCK_ROOT}/var/lib/novatv/novatv-state.json"
+
+          bash "${OUT}/install-novatv-update.sh" "${OUT}/NovaTV-Update.tar.gz" --root "${MOCK_ROOT}" --skip-systemd
+
+          grep -q "HomeWiFi" "${MOCK_ROOT}/etc/NetworkManager/system-connections/HomeWiFi.nmconnection"
+          grep -q "DEADBEEFCAFE" "${MOCK_ROOT}/var/lib/bluetooth/AA:BB:CC:DD:EE:FF/info" || grep -q "DEADBEEF" "${MOCK_ROOT}/var/lib/bluetooth/AA:BB:CC:DD:EE:FF/info"
+          grep -q "KEY_INFO" "${MOCK_ROOT}/var/lib/novatv/remote-profiles.json"
+          grep -q "custom-app" "${MOCK_ROOT}/var/lib/novatv/novatv-state.json"
+          grep -q '"ultraPerformanceMode": true' "${MOCK_ROOT}/var/lib/novatv/novatv-state.json"
+          grep -q 'novatv_wallpaper_aurora_1795942572077.webp' "${MOCK_ROOT}/var/lib/novatv/novatv-state.json"
+          test ! -f "${MOCK_ROOT}/opt/novatv-os/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg"
+          test -f "${MOCK_ROOT}/opt/novatv-os/src/assets/images/novatv_wallpaper_aurora_1795942572077.webp"
+
+          # Verify idempotency (second run copies 0 files)
+          RERUN_OUT="$(bash "${OUT}/install-novatv-update.sh" "${OUT}/NovaTV-Update.tar.gz" --root "${MOCK_ROOT}" --skip-systemd)"
+          echo "${RERUN_OUT}"
+          echo "${RERUN_OUT}" | grep -q "Changed files: 0"
+
+          # Verify rollback restores v1.0.0 files while preserving Wi-Fi/BT/Jio remote
+          bash "${OUT}/install-novatv-update.sh" --rollback latest --root "${MOCK_ROOT}" --skip-systemd
+          grep -q "old-server" "${MOCK_ROOT}/opt/novatv-os/backend/server.py"
+          grep -q '"version":"1.0.0"' "${MOCK_ROOT}/var/lib/novatv/novatv-state.json"
+          grep -q "HomeWiFi" "${MOCK_ROOT}/etc/NetworkManager/system-connections/HomeWiFi.nmconnection"
+
+      - name: Upload NovaTV-Update artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaTV-Update
+          path: |
+            ${{ runner.temp }}/novatv-update-out/NovaTV-Update.tar.gz
+            ${{ runner.temp }}/novatv-update-out/NovaTV-Update.tar.gz.sha256
+            ${{ runner.temp }}/novatv-update-out/NovaTV-Update.manifest.json
+            ${{ runner.temp }}/novatv-update-out/NovaTV-Update.manifest.sig
+            ${{ runner.temp }}/novatv-update-out/NovaTV-Update.pub.pem
+            ${{ runner.temp }}/novatv-update-out/SHA256SUMS
+            ${{ runner.temp }}/novatv-update-out/SHA256SUMS.sig
+            ${{ runner.temp }}/novatv-update-out/install-novatv-update.sh
+            ${{ runner.temp }}/novatv-update-out/Deploy-NovaTVUpdate.ps1
+            ${{ runner.temp }}/novatv-update-out/deploy-novatv-update.sh
+          retention-days: 30

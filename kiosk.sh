@@ -41,12 +41,41 @@ for _ in $(seq 1 30); do
   sleep 0.5
 done
 
-mkdir -p /tmp/novatv-chromium-cache
+mkdir -p /tmp/novatv-chromium-cache "${HOME}/.config/chromium/Default"
+
+# Prevent Chromium "Restore pages?" / unclean-shutdown warning infobars after power cuts
+PREFS_FILE="${HOME}/.config/chromium/Default/Preferences"
+if [[ -f "${PREFS_FILE}" ]] && command -v python3 >/dev/null 2>&1; then
+  python3 - "${PREFS_FILE}" << 'PY' || true
+import json
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+    prof = data.setdefault("profile", {})
+    prof["exit_type"] = "Normal"
+    prof["exited_cleanly"] = True
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(p)
+except Exception:
+    pass
+PY
+fi
 
 CHROMIUM_FLAGS=(
   --kiosk
   --no-first-run
   --no-default-browser-check
+  --noerrdialogs
+  --disable-infobars
+  --disable-session-crashed-bubble
+  --hide-crash-restore-bubble
+  --disable-notifications
+  --overscroll-history-navigation=0
+  --check-for-update-interval=31536000
   --enable-low-end-device-mode
   --renderer-process-limit=1
   --process-per-site
@@ -59,7 +88,7 @@ CHROMIUM_FLAGS=(
   --disable-translate
   --disable-extensions
   --disable-default-apps
-  --disable-features=TranslateUI,BackForwardCache,AcceptCHFrame
+  --disable-features=TranslateUI,BackForwardCache,AcceptCHFrame,OptimizationHints,MediaRouter
   --disable-dev-shm-usage
   --num-raster-threads=2
   --disk-cache-dir=/tmp/novatv-chromium-cache

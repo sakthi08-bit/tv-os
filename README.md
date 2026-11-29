@@ -12,16 +12,43 @@ NovaTV OS is a standalone, bootable Raspberry Pi operating system built on **Ras
 | `stage-novatv/` | Custom `pi-gen` stage installing ZRAM, BlueZ HOGP auto-reconnect config, `udev` input rules, `sudoers` helper, systemd units, and firewall hardening |
 | `backend/server.py` | Native Python Linux backend (BlueZ D-Bus, Linux `evdev` + `udev` remote daemon, `nmcli` Wi-Fi, `xrandr` display, `wpctl`/`amixer` audio, `mpv` IPC, `lsblk`, `/proc` & `/sys` telemetry, static asset server) |
 | `novatv-backend.service` | Systemd service running `backend/server.py` as unprivileged `novatv` user (`MemoryMax=110M`) |
-| `novatv-kiosk.service` | Systemd service launching minimal Xorg + Openbox + `kiosk.sh` on `tty1` with crash recovery (`MemoryMax=260M`) |
+| `novatv-kiosk.service` | Systemd service launching minimal Xorg + Openbox + `kiosk.sh` on `tty1` with crash recovery (`MemoryMax=340M`) |
 | `first-boot.sh` | First-boot rootfs expansion, `uhid`/`uinput` module loading, and unique per-device SSH host key generation |
-| `kiosk.sh` | Unprivileged Chromium kiosk launcher defaulting to **720p (`1280x720`)** with VideoCore IV GLES flags |
-| `.github/workflows/build-os.yml` | GitHub Actions workflow that builds and exports `NovaTV-OS-PiZero2W.img.xz`, `SHA256SUMS`, and `build-os.log` as downloadable artifacts |
+| `kiosk.sh` | Unprivileged Chromium kiosk launcher defaulting to **720p (`1280x720`)** with Ultra Performance & low-memory/crash suppression (sandbox preserved) |
+| `.github/workflows/build-os.yml` | **Manual-only (`workflow_dispatch`)** full OS image workflow producing `NovaTV-OS-PiZero2W.img.xz` |
+| `.github/workflows/build-update.yml` | Fast incremental CI workflow on `push`/`pull_request` exporting signed `NovaTV-Update.tar.gz`, `SHA256SUMS`, `Deploy-NovaTVUpdate.ps1`, and `install-novatv-update.sh` |
 
-## Building the Bootable Disk Image
+## Incremental Application Updates (Existing Pi — No Reflash)
 
-### Option 1: Automated GitHub Actions Build (Recommended)
+Pushing to `main` runs **`.github/workflows/build-update.yml`** (under 2 minutes, no `pi-gen`/QEMU/Docker/kernel build) and exports the **`NovaTV-Update`** artifact.
 
-1. Push this repository to GitHub on `main` (or trigger **Actions -> Build NovaTV OS Image (Pi Zero 2 W) -> Run workflow**).
+### Option A: Windows PowerShell (SSH + SCP)
+
+```powershell
+.\Deploy-NovaTVUpdate.ps1 -PiHost novatv@novatv.local -PackagePath .\NovaTV-Update.tar.gz
+```
+
+Rollback from Windows:
+```powershell
+.\Deploy-NovaTVUpdate.ps1 -PiHost novatv@novatv.local -Rollback
+```
+
+### Option B: Directly on the Raspberry Pi
+
+```bash
+sudo bash install-novatv-update.sh ./NovaTV-Update.tar.gz
+```
+
+Rollback on the Pi:
+```bash
+sudo bash /opt/novatv-os/updates/install-novatv-update.sh --rollback latest
+```
+
+## Building the Full Bootable Disk Image (Manual Only)
+
+### Option 1: Automated GitHub Actions Build (Manual `workflow_dispatch`)
+
+1. Open GitHub **Actions -> Build NovaTV OS Image (Pi Zero 2 W) -> Run workflow**.
 2. Download the **`NovaTV-OS-PiZero2W`** artifact containing:
    - `NovaTV-OS-PiZero2W.img.xz`
    - `SHA256SUMS`
