@@ -82,6 +82,7 @@ export interface NovaTvState {
   sleepTimerMinutes: number;
   screensaverMinutes: number;
   lowMemoryMode: boolean;
+  ultraPerformanceMode: boolean;
   sshEnabled: boolean;
   weatherCity: string;
   activeProfileId: string;
@@ -406,19 +407,20 @@ export const STORE_CATALOG: Omit<TvApp, 'favorite' | 'installed' | 'order'>[] = 
 
 export function createDefaultState(): NovaTvState {
   return {
-    version: '1.0.0',
+    version: '1.1.0',
     firstBootCompleted: false,
     language: 'en-US',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     theme: 'dark',
     accentColor: '#3b82f6',
-    wallpaper: '/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg',
+    wallpaper: '/src/assets/images/novatv_wallpaper_aurora_1795942572077.webp',
     resolution: '1280x720',
     refreshRate: '60.00',
     scaling: 100,
     sleepTimerMinutes: 0,
     screensaverMinutes: 10,
     lowMemoryMode: true,
+    ultraPerformanceMode: true,
     sshEnabled: false,
     weatherCity: 'London',
     activeProfileId: 'primary',
@@ -464,9 +466,15 @@ export function loadState(): NovaTvState {
     const raw = fs.readFileSync(STATE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<NovaTvState>;
     const defaults = createDefaultState();
+    const rawWp = typeof parsed.wallpaper === 'string' ? parsed.wallpaper : defaults.wallpaper;
+    const migratedWp = rawWp.endsWith('.jpg') && rawWp.startsWith('/src/assets/images/novatv_')
+      ? rawWp.replace(/\.jpg$/i, '.webp')
+      : rawWp;
     return {
       ...defaults,
       ...parsed,
+      wallpaper: migratedWp,
+      ultraPerformanceMode: typeof parsed.ultraPerformanceMode === 'boolean' ? parsed.ultraPerformanceMode : true,
       apps: Array.isArray(parsed.apps) && parsed.apps.length > 0 ? parsed.apps : defaults.apps,
       profiles: Array.isArray(parsed.profiles) && parsed.profiles.length > 0 ? parsed.profiles : defaults.profiles,
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : defaults.notifications,

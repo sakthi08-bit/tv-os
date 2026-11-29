@@ -13,14 +13,16 @@ xset s off || true
 xset -dpms || true
 xset s noblank || true
 
-# Apply saved resolution preference or default to 720p on Pi Zero 2 W
+# Apply saved resolution & Ultra Performance preference (default 720p + Ultra Performance on Pi Zero 2 W)
 TARGET_MODE="1280x720"
+ULTRA_PERF="true"
 STATE_FILE="/var/lib/novatv/novatv-state.json"
 if [[ -f "${STATE_FILE}" ]] && command -v jq >/dev/null 2>&1; then
   SAVED_RES="$(jq -r '.resolution // "1280x720"' "${STATE_FILE}" 2>/dev/null || echo "1280x720")"
   if [[ "${SAVED_RES}" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
     TARGET_MODE="${SAVED_RES}"
   fi
+  ULTRA_PERF="$(jq -r 'if .ultraPerformanceMode == false then "false" else "true" end' "${STATE_FILE}" 2>/dev/null || echo "true")"
 fi
 
 HDMI_OUT="$(xrandr --query 2>/dev/null | awk '/ connected/{print $1; exit}' || true)"
@@ -41,21 +43,38 @@ done
 
 mkdir -p /tmp/novatv-chromium-cache
 
-exec chromium \
-  --kiosk \
-  --no-first-run \
-  --no-default-browser-check \
-  --disable-background-networking \
-  --disable-component-update \
-  --disable-sync \
-  --disable-translate \
-  --disable-features=TranslateUI \
-  --disable-dev-shm-usage \
-  --process-per-site \
-  --enable-gpu-rasterization \
-  --ignore-gpu-blocklist \
-  --use-gl=angle \
-  --use-angle=gles \
-  --disk-cache-dir=/tmp/novatv-chromium-cache \
-  --disk-cache-size=33554432 \
-  http://127.0.0.1:3000/tv
+CHROMIUM_FLAGS=(
+  --kiosk
+  --no-first-run
+  --no-default-browser-check
+  --enable-low-end-device-mode
+  --renderer-process-limit=1
+  --process-per-site
+  --js-flags=--max-old-space-size=160
+  --disable-smooth-scrolling
+  --force-device-scale-factor=1
+  --disable-background-networking
+  --disable-component-update
+  --disable-sync
+  --disable-translate
+  --disable-extensions
+  --disable-default-apps
+  --disable-features=TranslateUI,BackForwardCache,AcceptCHFrame
+  --disable-dev-shm-usage
+  --num-raster-threads=2
+  --disk-cache-dir=/tmp/novatv-chromium-cache
+  --disk-cache-size=16777216
+  --media-cache-size=8388608
+)
+
+# Avoid VC4 ANGLE/GLES tile shader stalls in Ultra Performance Mode; keep sandbox strictly intact
+if [[ "${ULTRA_PERF}" != "true" ]]; then
+  CHROMIUM_FLAGS+=(
+    --enable-gpu-rasterization
+    --ignore-gpu-blocklist
+    --use-gl=angle
+    --use-angle=gles
+  )
+fi
+
+exec chromium "${CHROMIUM_FLAGS[@]}" http://127.0.0.1:3000/tv

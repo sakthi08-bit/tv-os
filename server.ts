@@ -116,7 +116,7 @@ function seedSampleMediaIfEmpty() {
       const assetsImagesDir = path.join(__dirname, 'src', 'assets', 'images');
       if (fs.existsSync(assetsImagesDir)) {
         for (const f of fs.readdirSync(assetsImagesDir)) {
-          if (f.endsWith('.jpg') || f.endsWith('.png')) {
+          if (f.endsWith('.webp') || f.endsWith('.jpg') || f.endsWith('.png')) {
             fs.copyFileSync(path.join(assetsImagesDir, f), path.join(photosDir, f));
           }
         }
@@ -191,6 +191,7 @@ async function startServer() {
       state.screensaverMinutes = Math.max(0, Math.min(120, Math.round(body.screensaverMinutes)));
     }
     if (typeof body.lowMemoryMode === 'boolean') state.lowMemoryMode = body.lowMemoryMode;
+    if (typeof body.ultraPerformanceMode === 'boolean') state.ultraPerformanceMode = body.ultraPerformanceMode;
     if (typeof body.weatherCity === 'string') state.weatherCity = body.weatherCity.slice(0, 64);
     if (typeof body.firstBootCompleted === 'boolean') state.firstBootCompleted = body.firstBootCompleted;
     if (typeof body.sleepTimerMinutes === 'number' && Number.isFinite(body.sleepTimerMinutes)) {
@@ -655,15 +656,36 @@ async function startServer() {
       return;
     }
     const body = req.body as Partial<TvApp> & {markOpened?: boolean};
-    if (typeof body.name === 'string' && body.name.trim()) appItem.name = body.name.trim().slice(0, 40);
-    if (typeof body.url === 'string' && isValidExternalUrl(body.url)) appItem.url = body.url.slice(0, 512);
-    if (typeof body.favorite === 'boolean') appItem.favorite = body.favorite;
-    if (typeof body.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accent)) appItem.accent = body.accent;
-    if (body.category) appItem.category = body.category;
-    if (typeof body.iconKey === 'string') appItem.iconKey = body.iconKey.slice(0, 24);
+    let visualChanged = false;
+    if (typeof body.name === 'string' && body.name.trim()) {
+      appItem.name = body.name.trim().slice(0, 40);
+      visualChanged = true;
+    }
+    if (typeof body.url === 'string' && isValidExternalUrl(body.url)) {
+      appItem.url = body.url.slice(0, 512);
+      visualChanged = true;
+    }
+    if (typeof body.favorite === 'boolean') {
+      appItem.favorite = body.favorite;
+      visualChanged = true;
+    }
+    if (typeof body.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accent)) {
+      appItem.accent = body.accent;
+      visualChanged = true;
+    }
+    if (body.category) {
+      appItem.category = body.category;
+      visualChanged = true;
+    }
+    if (typeof body.iconKey === 'string') {
+      appItem.iconKey = body.iconKey.slice(0, 24);
+      visualChanged = true;
+    }
     if (body.markOpened) appItem.lastOpenedAt = Date.now();
     saveState(state);
-    remoteHub.broadcastToTv({event: 'state:updated'});
+    if (visualChanged) {
+      remoteHub.broadcastToTv({event: 'state:updated'});
+    }
     res.json({ok: true, state: sanitizeStateForClient()});
   });
 

@@ -186,8 +186,9 @@ STORE_CATALOG = [
     {"id": "home-assistant", "name": "Home Assistant", "category": "utility", "kind": "web", "url": "http://homeassistant.local:8123", "iconKey": "home", "accent": "#38bdf8", "description": "Smart home dashboard.", "drmSupported": True, "version": "1.0.0"},
 ]
 
-# Runtime state
+# Runtime state & in-memory caches (avoid microSD read on every keypress/request)
 tv_clients: set[web.WebSocketResponse] = set()
+telemetry_clients: set[web.WebSocketResponse] = set()
 remote_clients: set[web.WebSocketResponse] = set()
 admin_sessions: dict[str, float] = {}
 active_pin: dict[str, Any] | None = None
@@ -195,6 +196,8 @@ pin_attempts: dict[str, tuple[int, float]] = {}
 learn_mode_until: float = 0.0
 mpv_proc: subprocess.Popen[Any] | None = None
 prev_cpu_sample: tuple[int, int] | None = None
+_state_cache: dict[str, Any] | None = None
+_remote_profiles_cache: dict[str, Any] | None = None
 
 
 def ensure_dirs() -> None:
@@ -203,21 +206,33 @@ def ensure_dirs() -> None:
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def is_low_ram_device() -> bool:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                kb = int(line.split()[1])
+                return kb <= 700_000
+    except Exception:
+        pass
+    return True
+
+
 def default_state() -> dict[str, Any]:
     return {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "firstBootCompleted": False,
         "language": "en-US",
         "timezone": "UTC",
         "theme": "dark",
         "accentColor": "#3b82f6",
-        "wallpaper": "/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg",
+        "wallpaper": "/src/assets/images/novatv_wallpaper_aurora_1795942572077.webp",
         "resolution": "1280x720",
         "refreshRate": "60.00",
         "scaling": 100,
         "sleepTimerMinutes": 0,
         "screensaverMinutes": 10,
         "lowMemoryMode": True,
+        "ultraPerformanceMode": True if is_low_ram_device() else True,
         "sshEnabled": False,
         "weatherCity": "London",
         "activeProfileId": "primary",
@@ -230,7 +245,7 @@ def default_state() -> dict[str, Any]:
             {
                 "id": "welcome-1",
                 "title": "NovaTV OS Ready",
-                "message": "Optimized for Raspberry Pi Zero 2 W (720p default, 512 MB RAM + ZRAM).",
+                "message": "Ultra Performance Mode enabled for Raspberry Pi Zero 2 W (720p WebP, cached focus, 512 MB RAM + ZRAM).",
                 "level": "info",
                 "createdAt": int(time.time() * 1000),
                 "read": False,
@@ -243,6 +258,9 @@ def default_state() -> dict[str, Any]:
 
 
 def load_state() -> dict[str, Any]:
+    global _state_cache
+    if _state_cache is not None:
+        return _state_cache
     ensure_dirs()
     if not STATE_FILE.exists():
         st = default_state()
@@ -252,6 +270,20 @@ def load_state() -> dict[str, Any]:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         base = default_state()
         base.update(data)
+        changed = False
+        wp = base.get("wallpaper")
+        if isinstance(wp, str) and wp.endswith(".jpg") and wp.startswith("/src/assets/images/novatv_"):
+            base["wallpaper"] = wp[:-4] + ".webp"
+            changed = True
+        if "ultraPerformanceMode" not in data:
+            base["ultraPerformanceMode"] = True
+            changed = True
+        if base.get("version") != "1.1.0":
+            base["version"] = "1.1.0"
+            changed = True
+        _state_cache = base
+        if changed:
+            save_state(base)
         return base
     except Exception:
         st = default_state()
@@ -260,7 +292,9 @@ def load_state() -> dict[str, Any]:
 
 
 def save_state(state: dict[str, Any]) -> None:
+    global _state_cache
     ensure_dirs()
+    _state_cache = state
     tmp = STATE_FILE.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
     os.chmod(tmp, 0o600)
@@ -268,17 +302,23 @@ def save_state(state: dict[str, Any]) -> None:
 
 
 def load_remote_profiles() -> dict[str, Any]:
+    global _remote_profiles_cache
+    if _remote_profiles_cache is not None:
+        return _remote_profiles_cache
     ensure_dirs()
     if not REMOTE_PROFILES_FILE.exists():
         REMOTE_PROFILES_FILE.write_text(json.dumps(DEFAULT_REMOTE_PROFILES, indent=2), encoding="utf-8")
     try:
-        return json.loads(REMOTE_PROFILES_FILE.read_text(encoding="utf-8"))
+        _remote_profiles_cache = json.loads(REMOTE_PROFILES_FILE.read_text(encoding="utf-8"))
     except Exception:
-        return json.loads(json.dumps(DEFAULT_REMOTE_PROFILES))
+        _remote_profiles_cache = json.loads(json.dumps(DEFAULT_REMOTE_PROFILES))
+    return _remote_profiles_cache
 
 
 def save_remote_profiles(data: dict[str, Any]) -> None:
+    global _remote_profiles_cache
     ensure_dirs()
+    _remote_profiles_cache = data
     tmp = REMOTE_PROFILES_FILE.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     tmp.replace(REMOTE_PROFILES_FILE)
@@ -694,9 +734,9 @@ async def evdev_reader_loop(app: web.Application) -> None:
                     mapped = profile.get("mappings", {}).get(key_name)
                     if mapped:
                         if mapped.startswith("app:"):
-                            await broadcast_tv({"event": "remote:command", "payload": {"type": "app:launch", "appId": mapped[4:]}})
+                            await broadcast_tv({"event": "remote:command", "payload": {"type": "app:launch", "appId": mapped[4:], "source": "evdev", "keyName": key_name}})
                         elif mapped in ALLOWED_REMOTE_COMMANDS:
-                            await broadcast_tv({"event": "remote:command", "payload": {"type": mapped}})
+                            await broadcast_tv({"event": "remote:command", "payload": {"type": mapped, "source": "evdev", "keyName": key_name}})
         except Exception:
             open_devices.pop(path_str, None)
 
@@ -767,6 +807,8 @@ async def handle_patch_settings(request: web.Request) -> web.Response:
         state["scaling"] = max(75, min(125, int(body["scaling"])))
     if isinstance(body.get("lowMemoryMode"), bool):
         state["lowMemoryMode"] = body["lowMemoryMode"]
+    if isinstance(body.get("ultraPerformanceMode"), bool):
+        state["ultraPerformanceMode"] = body["ultraPerformanceMode"]
     if isinstance(body.get("firstBootCompleted"), bool):
         state["firstBootCompleted"] = body["firstBootCompleted"]
     if isinstance(body.get("sleepTimerMinutes"), (int, float)):
@@ -1291,16 +1333,21 @@ async def handle_store_patch_app(request: web.Request) -> web.Response:
     item = next((a for a in state["apps"] if a["id"] == app_id), None)
     if not item:
         return web.json_response({"error": "App not found"}, status=404)
+    visual_changed = False
     if isinstance(body.get("name"), str) and body["name"].strip():
         item["name"] = body["name"].strip()[:40]
+        visual_changed = True
     if isinstance(body.get("url"), str) and re.match(r"^https?://", body["url"], re.I):
         item["url"] = body["url"][:512]
+        visual_changed = True
     if isinstance(body.get("favorite"), bool):
         item["favorite"] = body["favorite"]
+        visual_changed = True
     if body.get("markOpened"):
         item["lastOpenedAt"] = int(time.time() * 1000)
     save_state(state)
-    await broadcast_tv({"event": "state:updated"})
+    if visual_changed:
+        await broadcast_tv({"event": "state:updated"})
     return web.json_response({"ok": True, "state": sanitize_state(state)})
 
 
@@ -1510,12 +1557,34 @@ async def handle_admin_power(request: web.Request) -> web.Response:
 
 async def handle_updates_check(_request: web.Request) -> web.Response:
     return web.json_response({
-        "currentVersion": load_state().get("version", "1.0.0"),
-        "latestVersion": "1.0.0",
+        "currentVersion": load_state().get("version", "1.1.0"),
+        "latestVersion": "1.1.0",
         "upToDate": True,
         "verificationMethod": "SHA-256 signed release manifest (SHA256SUMS)",
         "checkedAt": int(time.time() * 1000),
     })
+
+
+async def telemetry_push_loop(_app: web.Application) -> None:
+    """Push lightweight procfs/sysfs telemetry over WebSocket only when a client is subscribed."""
+    while True:
+        await asyncio.sleep(3.0)
+        if not telemetry_clients:
+            continue
+        payload = json.dumps({
+            "event": "telemetry:update",
+            "cpuPercent": read_cpu_percent(),
+            "temperature": read_cpu_temp(),
+            "memory": read_memory_info(),
+        })
+        dead: list[web.WebSocketResponse] = []
+        for ws in list(telemetry_clients):
+            try:
+                await ws.send_str(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            telemetry_clients.discard(ws)
 
 
 # --- WebSocket Hub ---
@@ -1550,21 +1619,34 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     tv_clients.add(ws)
     await ws.send_str(json.dumps({"event": "remote:presence", "connectedRemotes": len(remote_clients)}))
     try:
-        async for _ in ws:
-            pass
+        async for msg in ws:
+            if msg.type == WSMsgType.TEXT:
+                try:
+                    req = json.loads(msg.data)
+                    if req.get("type") == "telemetry:subscribe":
+                        telemetry_clients.add(ws)
+                    elif req.get("type") == "telemetry:unsubscribe":
+                        telemetry_clients.discard(ws)
+                except Exception:
+                    pass
     finally:
+        telemetry_clients.discard(ws)
         tv_clients.discard(ws)
     return ws
 
 
 async def on_startup(app: web.Application) -> None:
+    load_state()
+    load_remote_profiles()
     app["evdev_task"] = asyncio.create_task(evdev_reader_loop(app))
+    app["telemetry_task"] = asyncio.create_task(telemetry_push_loop(app))
 
 
 async def on_cleanup(app: web.Application) -> None:
-    task = app.get("evdev_task")
-    if task:
-        task.cancel()
+    for key in ("evdev_task", "telemetry_task"):
+        task = app.get(key)
+        if task:
+            task.cancel()
 
 
 def create_app() -> web.Application:

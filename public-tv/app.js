@@ -12,17 +12,17 @@ const HERO_SLIDES = [
     kicker: 'Local Cinema · MPV Hardware Decoding',
     title: 'Orbital Horizon',
     desc: 'Play local and USB 1080p films with hardware-accelerated decoding, SRT subtitles, multi-track audio, and automatic resume.',
-    image: '/src/assets/images/novatv_banner_cinema_1795942573993.jpg',
+    image: '/src/assets/images/novatv_banner_cinema_1795942573993.webp',
     primaryLabel: 'Open Video Player',
     primaryAction: () => openInternalApp('media-video'),
     secondaryLabel: 'Browse File Manager',
     secondaryAction: () => openInternalApp('files'),
   },
   {
-    kicker: 'Ambient 1080p Gallery · Photo Slideshows',
+    kicker: 'Ambient 720p Gallery · Photo Slideshows',
     title: 'Nordic Dawn Collection',
-    desc: 'Browse high-resolution photography from microSD and USB drives or launch an automated living-room slideshow.',
-    image: '/src/assets/images/novatv_banner_nature_1795942574378.jpg',
+    desc: 'Browse photography from microSD and USB drives or launch a living-room slideshow.',
+    image: '/src/assets/images/novatv_banner_nature_1795942574378.webp',
     primaryLabel: 'Open Photo Gallery',
     primaryAction: () => openInternalApp('media-photos'),
     secondaryLabel: 'Customize Wallpaper',
@@ -65,6 +65,77 @@ let cursorHideTimer = null;
 let idleSeconds = 0;
 let activeSlideShowTimer = null;
 let activeVideoEl = null;
+let tvWs = null;
+let telemetryActive = false;
+let currentFocusEl = null;
+let isProgrammaticScroll = false;
+
+// Cached DOM nodes & Home shelf diff signatures (zero redundant DOM rebuilds)
+const appCardCache = new Map();
+let lastRenderedFavSig = '';
+let lastRenderedGridSig = '';
+let lastRenderedTab = '';
+
+// Cached focusable spatial index (zero DOM scan or getBoundingClientRect per keypress)
+const focusCache = {
+  dirty: true,
+  scope: null,
+  entries: [],
+  byEl: new Map(),
+};
+
+// Duplicate keydown + evdev prevention with zero input debounce delay
+const DEDUP_WINDOW_MS = 55;
+const lastLocalInput = {type: '', ts: 0};
+const lastEvdevInput = {type: '', ts: 0};
+
+// Live Input-to-Paint Latency & Performance Tracker (accessible via window.__novatvPerf)
+const perfStats = {
+  samples: [],
+  maxSamples: 50,
+  lastMs: 0,
+  avgMs: 0,
+  p95Ms: 0,
+  maxMs: 0,
+  focusCacheHits: 0,
+  focusCacheRebuilds: 0,
+  dedupedInputs: 0,
+};
+
+function recordInputLatency(startTime) {
+  if (typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    const ms = Math.round((performance.now() - startTime) * 100) / 100;
+    perfStats.samples.push(ms);
+    if (perfStats.samples.length > perfStats.maxSamples) perfStats.samples.shift();
+    const sorted = [...perfStats.samples].sort((a, b) => a - b);
+    const sum = sorted.reduce((acc, v) => acc + v, 0);
+    perfStats.lastMs = ms;
+    perfStats.avgMs = Math.round((sum / sorted.length) * 100) / 100;
+    perfStats.p95Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    perfStats.maxMs = sorted[sorted.length - 1];
+  });
+}
+
+function invalidateFocusCache() {
+  focusCache.dirty = true;
+}
+
+function showScreensaver() {
+  const ss = document.getElementById('screensaver');
+  const img = document.getElementById('screensaver-bg');
+  if (img && !img.getAttribute('src') && img.dataset.src) {
+    img.src = img.dataset.src;
+  }
+  ss.classList.remove('hidden');
+}
+
+function setTelemetrySubscription(enabled) {
+  telemetryActive = Boolean(enabled);
+  if (tvWs && tvWs.readyState === WebSocket.OPEN) {
+    tvWs.send(JSON.stringify({type: telemetryActive ? 'telemetry:subscribe' : 'telemetry:unsubscribe'}));
+  }
+}
 
 async function api(url, options = {}) {
   const headers = {'Content-Type': 'application/json', ...(options.headers || {})};
@@ -80,16 +151,23 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add('hidden'), 3000);
+  el._timer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
 function applyThemeAndPreferences() {
   if (!osState) return;
+  const ultraPerf = osState.ultraPerformanceMode !== false;
   document.documentElement.setAttribute('data-theme', osState.theme);
   document.documentElement.style.setProperty('--accent', osState.accentColor || '#3b82f6');
-  document.body.classList.toggle('low-memory', Boolean(osState.lowMemoryMode));
+  document.body.classList.toggle('low-memory', Boolean(osState.lowMemoryMode) || ultraPerf);
+  document.body.classList.toggle('ultra-perf', ultraPerf);
   const wp = document.getElementById('wallpaper-layer');
-  wp.style.backgroundImage = osState.wallpaper ? `url('${osState.wallpaper}')` : 'none';
+  if (ultraPerf) {
+    wp.style.backgroundImage = 'none';
+  } else {
+    const wpUrl = osState.wallpaper ? osState.wallpaper.replace(/\.jpg$/i, '.webp') : '';
+    wp.style.backgroundImage = wpUrl ? `url('${wpUrl}')` : 'none';
+  }
   document.documentElement.style.fontSize = `${Math.round((osState.scaling || 100) * 0.16)}px`;
 
   const profile = osState.profiles.find((p) => p.id === osState.activeProfileId) || osState.profiles[0];
@@ -140,7 +218,10 @@ function openOnScreenKeyboard(label, initialValue = '', onDone) {
     });
   });
 
-  const close = () => overlay.classList.add('hidden');
+  const close = () => {
+    overlay.classList.add('hidden');
+    invalidateFocusCache();
+  };
   document.getElementById('osk-space').onclick = () => (input.value += ' ');
   document.getElementById('osk-backspace').onclick = () => (input.value = input.value.slice(0, -1));
   document.getElementById('osk-clear').onclick = () => (input.value = '');
@@ -152,59 +233,175 @@ function openOnScreenKeyboard(label, initialValue = '', onDone) {
   };
 
   overlay.classList.remove('hidden');
+  invalidateFocusCache();
   const firstKey = keysWrap.querySelector('.osk-key');
   if (firstKey) setTvFocus(firstKey);
 }
 
-// --- D-Pad Spatial Navigation Engine ---
-function getVisibleFocusables() {
+// --- Cached D-Pad Spatial Navigation Engine ---
+function getActiveFocusScope() {
   const osk = document.getElementById('osk-overlay');
+  if (!osk.classList.contains('hidden')) return osk;
   const drawer = document.getElementById('side-drawer');
+  if (!drawer.classList.contains('hidden')) return drawer;
   const modal = document.getElementById('app-modal');
+  if (!modal.classList.contains('hidden')) return modal;
   const setup = document.getElementById('setup-wizard');
+  if (!setup.classList.contains('hidden')) return setup;
+  return document.getElementById('tv-shell');
+}
 
-  let scope = document.getElementById('tv-shell');
-  if (!osk.classList.contains('hidden')) scope = osk;
-  else if (!drawer.classList.contains('hidden')) scope = drawer;
-  else if (!modal.classList.contains('hidden')) scope = modal;
-  else if (!setup.classList.contains('hidden')) scope = setup;
-
-  return Array.from(scope.querySelectorAll('[data-focusable="true"]')).filter((el) => {
+function rebuildFocusCache(scope) {
+  const nodes = scope.querySelectorAll('[data-focusable="true"]');
+  const entries = [];
+  const byEl = new Map();
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (el.disabled) continue;
+    // Fast visibility pre-check before reading layout geometry
+    if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
     const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && !el.disabled;
-  });
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const entry = {
+      el,
+      cx: rect.left + rect.width * 0.5,
+      cy: rect.top + rect.height * 0.5,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+    };
+    entries.push(entry);
+    byEl.set(el, entry);
+  }
+  focusCache.scope = scope;
+  focusCache.entries = entries;
+  focusCache.byEl = byEl;
+  focusCache.dirty = false;
+  perfStats.focusCacheRebuilds += 1;
+}
+
+function getCachedFocusEntries() {
+  const scope = getActiveFocusScope();
+  if (focusCache.dirty || focusCache.scope !== scope) {
+    rebuildFocusCache(scope);
+  } else {
+    perfStats.focusCacheHits += 1;
+  }
+  return focusCache.entries;
+}
+
+function getVisibleFocusables() {
+  return getCachedFocusEntries().map((e) => e.el);
+}
+
+function scrollEntryIntoContainer(entry) {
+  const el = entry.el;
+  const vContainer = el.closest('#tv-content, #modal-body, #drawer-body');
+  if (vContainer) {
+    const cRect = vContainer.getBoundingClientRect();
+    const pad = 12;
+    let deltaY = 0;
+    if (entry.top < cRect.top + pad) {
+      deltaY = entry.top - (cRect.top + pad);
+    } else if (entry.bottom > cRect.bottom - pad) {
+      deltaY = entry.bottom - (cRect.bottom - pad);
+    }
+    if (deltaY !== 0) {
+      const prevTop = vContainer.scrollTop;
+      isProgrammaticScroll = true;
+      vContainer.scrollTop = prevTop + deltaY;
+      const actualDelta = vContainer.scrollTop - prevTop;
+      isProgrammaticScroll = false;
+      if (actualDelta !== 0) {
+        for (let i = 0; i < focusCache.entries.length; i++) {
+          const item = focusCache.entries[i];
+          if (vContainer.contains(item.el)) {
+            item.top -= actualDelta;
+            item.bottom -= actualDelta;
+            item.cy -= actualDelta;
+          }
+        }
+      }
+    }
+  }
+  const hContainer = el.closest('#favorites-row');
+  if (hContainer) {
+    const hRect = hContainer.getBoundingClientRect();
+    const pad = 12;
+    let deltaX = 0;
+    if (entry.left < hRect.left + pad) {
+      deltaX = entry.left - (hRect.left + pad);
+    } else if (entry.right > hRect.right - pad) {
+      deltaX = entry.right - (hRect.right - pad);
+    }
+    if (deltaX !== 0) {
+      const prevLeft = hContainer.scrollLeft;
+      isProgrammaticScroll = true;
+      hContainer.scrollLeft = prevLeft + deltaX;
+      const actualDeltaX = hContainer.scrollLeft - prevLeft;
+      isProgrammaticScroll = false;
+      if (actualDeltaX !== 0) {
+        for (let i = 0; i < focusCache.entries.length; i++) {
+          const item = focusCache.entries[i];
+          if (hContainer.contains(item.el)) {
+            item.left -= actualDeltaX;
+            item.right -= actualDeltaX;
+            item.cx -= actualDeltaX;
+          }
+        }
+      }
+    }
+  }
 }
 
 function setTvFocus(el) {
-  document.querySelectorAll('.tv-focused').forEach((node) => node.classList.remove('tv-focused'));
-  if (!el) return;
+  if (currentFocusEl && currentFocusEl !== el) {
+    currentFocusEl.classList.remove('tv-focused');
+  }
+  if (!el) {
+    currentFocusEl = null;
+    return;
+  }
+  currentFocusEl = el;
   el.classList.add('tv-focused');
-  el.focus({preventScroll: false});
-  el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'smooth'});
+  el.focus({preventScroll: true});
+  let entry = focusCache.byEl.get(el);
+  if (!entry) {
+    const scope = getActiveFocusScope();
+    if (focusCache.dirty || focusCache.scope !== scope) {
+      rebuildFocusCache(scope);
+      entry = focusCache.byEl.get(el);
+    }
+  }
+  if (entry) {
+    scrollEntryIntoContainer(entry);
+  }
 }
 
 function moveSpatialFocus(dir) {
-  const candidates = getVisibleFocusables();
-  if (!candidates.length) return;
-  const current = document.querySelector('.tv-focused') || document.activeElement;
-  if (!current || !candidates.includes(current)) {
-    setTvFocus(candidates[0]);
+  const entries = getCachedFocusEntries();
+  if (!entries.length) return;
+  const current = currentFocusEl && focusCache.byEl.has(currentFocusEl)
+    ? currentFocusEl
+    : (document.activeElement && focusCache.byEl.has(document.activeElement) ? document.activeElement : null);
+
+  if (!current) {
+    setTvFocus(entries[0].el);
     return;
   }
-  const r1 = current.getBoundingClientRect();
-  const cx = r1.left + r1.width / 2;
-  const cy = r1.top + r1.height / 2;
+  const cEntry = focusCache.byEl.get(current);
+  const cx = cEntry.cx;
+  const cy = cEntry.cy;
 
   let best = null;
   let bestScore = Infinity;
 
-  for (const el of candidates) {
-    if (el === current) continue;
-    const r2 = el.getBoundingClientRect();
-    const nx = r2.left + r2.width / 2;
-    const ny = r2.top + r2.height / 2;
-    const dx = nx - cx;
-    const dy = ny - cy;
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    if (item.el === current) continue;
+    const dx = item.cx - cx;
+    const dy = item.cy - cy;
 
     let valid = false;
     let primary = 0;
@@ -212,25 +409,25 @@ function moveSpatialFocus(dir) {
     if (dir === 'right' && dx > 10) {
       valid = true;
       primary = dx;
-      secondary = Math.abs(dy);
+      secondary = dy < 0 ? -dy : dy;
     } else if (dir === 'left' && dx < -10) {
       valid = true;
       primary = -dx;
-      secondary = Math.abs(dy);
+      secondary = dy < 0 ? -dy : dy;
     } else if (dir === 'down' && dy > 10) {
       valid = true;
       primary = dy;
-      secondary = Math.abs(dx);
+      secondary = dx < 0 ? -dx : dx;
     } else if (dir === 'up' && dy < -10) {
       valid = true;
       primary = -dy;
-      secondary = Math.abs(dx);
+      secondary = dx < 0 ? -dx : dx;
     }
     if (!valid) continue;
     const score = primary + secondary * 2.4;
     if (score < bestScore) {
       bestScore = score;
-      best = el;
+      best = item.el;
     }
   }
   if (best) setTvFocus(best);
@@ -240,11 +437,17 @@ function handleTvBack() {
   const osk = document.getElementById('osk-overlay');
   if (!osk.classList.contains('hidden')) {
     osk.classList.add('hidden');
+    invalidateFocusCache();
+    const first = getVisibleFocusables()[0];
+    if (first) setTvFocus(first);
     return;
   }
   const drawer = document.getElementById('side-drawer');
   if (!drawer.classList.contains('hidden')) {
     drawer.classList.add('hidden');
+    invalidateFocusCache();
+    const first = getVisibleFocusables()[0];
+    if (first) setTvFocus(first);
     return;
   }
   const modal = document.getElementById('app-modal');
@@ -260,12 +463,17 @@ function handleTvHome() {
   closeAppModal();
   activeTab = 'all';
   renderHome();
+  const first = getVisibleFocusables()[0];
+  if (first) setTvFocus(first);
 }
 
 // --- Hero & Home Screen ---
 function renderHero() {
   const slide = HERO_SLIDES[heroIdx % HERO_SLIDES.length];
-  document.getElementById('hero-img').src = slide.image;
+  const img = document.getElementById('hero-img');
+  if (!img.getAttribute('src')?.endsWith(slide.image)) {
+    img.src = slide.image;
+  }
   document.getElementById('hero-kicker').textContent = slide.kicker;
   document.getElementById('hero-title').textContent = slide.title;
   document.getElementById('hero-desc').textContent = slide.desc;
@@ -279,7 +487,13 @@ function renderHero() {
   sBtn.onclick = slide.secondaryAction;
 
   const ind = document.getElementById('hero-indicators');
-  ind.innerHTML = HERO_SLIDES.map((_, i) => `<span class="hero-dot ${i === heroIdx ? 'active' : ''}"></span>`).join('');
+  ind.innerHTML = HERO_SLIDES.map((_, i) => `<span class="hero-dot ${i === heroIdx ? 'active' : ''}" data-slide="${i}"></span>`).join('');
+  ind.querySelectorAll('.hero-dot').forEach((dot) => {
+    dot.onclick = () => {
+      heroIdx = Number(dot.dataset.slide) || 0;
+      renderHero();
+    };
+  });
 }
 
 function appIconSvg(iconKey) {
@@ -287,58 +501,94 @@ function appIconSvg(iconKey) {
   return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">${inner}</svg>`;
 }
 
-function renderAppCard(app) {
+function getCachedAppCard(cachePrefix, app) {
+  const key = `${cachePrefix}:${app.id}`;
+  const subtitle = app.drmSupported === false ? 'Widevine notice' : app.category;
+  const sig = `${app.name}|${app.accent}|${app.iconKey}|${subtitle}`;
+  const existing = appCardCache.get(key);
+  if (existing && existing.sig === sig) {
+    existing.app = app;
+    return existing.el;
+  }
   const btn = document.createElement('button');
   btn.className = 'app-card';
   btn.setAttribute('data-focusable', 'true');
-  const subtitle = app.drmSupported === false ? 'Widevine notice' : app.category;
+  btn.setAttribute('data-app-id', app.id);
   btn.innerHTML = `
     <div class="app-icon-box" style="background:${esc(app.accent)}">${appIconSvg(app.iconKey)}</div>
     <div class="app-card-title">${esc(app.name)}</div>
     <div class="app-card-sub">${esc(subtitle)}</div>
   `;
-  btn.addEventListener('click', () => launchApp(app));
+  const entry = {el: btn, sig, app};
+  btn.addEventListener('click', () => launchApp(entry.app));
+  appCardCache.set(key, entry);
   return btn;
+}
+
+function renderAppCard(app) {
+  return getCachedAppCard(`modal:${app.id}`, app);
 }
 
 function renderHome() {
   if (!osState) return;
-  document.querySelectorAll('.nav-tab').forEach((t) => {
-    t.classList.toggle('active', t.dataset.tab === activeTab);
-  });
+  if (lastRenderedTab !== activeTab) {
+    document.querySelectorAll('.nav-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.tab === activeTab);
+    });
+    lastRenderedTab = activeTab;
+  }
 
   const installed = osState.apps.filter((a) => a.installed).sort((a, b) => a.order - b.order);
-  const favorites = installed.filter((a) => a.favorite || a.lastOpenedAt).slice(0, 8);
+  const favorites = activeTab === 'all' ? installed.filter((a) => a.favorite || a.lastOpenedAt).slice(0, 8) : [];
   const favSection = document.getElementById('favorites-section');
   const favRow = document.getElementById('favorites-row');
-  favRow.innerHTML = '';
 
   if (activeTab === 'all' && favorites.length > 0) {
     favSection.classList.remove('hidden');
-    favorites.forEach((app) => favRow.appendChild(renderAppCard(app)));
+    const favSig = favorites.map((a) => `${a.id}:${a.name}:${a.accent}:${a.iconKey}:${a.drmSupported}`).join('|');
+    if (favSig !== lastRenderedFavSig) {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < favorites.length; i++) {
+        frag.appendChild(getCachedAppCard('fav', favorites[i]));
+      }
+      favRow.replaceChildren(frag);
+      lastRenderedFavSig = favSig;
+    }
   } else {
     favSection.classList.add('hidden');
   }
 
   const filtered = activeTab === 'all' ? installed : installed.filter((a) => a.category === activeTab);
   const titles = {all: 'All Applications', streaming: 'Streaming Services', media: 'Media & Local Playback', utility: 'System & Utilities'};
-  document.getElementById('apps-grid-title').textContent = titles[activeTab] || 'Applications';
+  const titleEl = document.getElementById('apps-grid-title');
+  const nextTitle = titles[activeTab] || 'Applications';
+  if (titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
 
   const grid = document.getElementById('apps-grid');
-  grid.innerHTML = '';
-  filtered.forEach((app) => grid.appendChild(renderAppCard(app)));
+  const gridSig = `${activeTab}::` + filtered.map((a) => `${a.id}:${a.name}:${a.accent}:${a.iconKey}:${a.drmSupported}`).join('|');
+  if (gridSig !== lastRenderedGridSig) {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < filtered.length; i++) {
+      frag.appendChild(getCachedAppCard('grid', filtered[i]));
+    }
+    grid.replaceChildren(frag);
+    lastRenderedGridSig = gridSig;
+  }
+  invalidateFocusCache();
 }
 
 // --- Launching Applications ---
-async function launchApp(app) {
-  try {
-    await api(`/api/store/apps/${encodeURIComponent(app.id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({markOpened: true}),
-    });
-  } catch {
-    // non-blocking
-  }
+function launchApp(app) {
+  // Update locally and persist asynchronously without blocking UI launch or rebuilding Home DOM
+  app.lastOpenedAt = Date.now();
+  const headers = {'Content-Type': 'application/json'};
+  if (adminBearerToken) headers.Authorization = `Bearer ${adminBearerToken}`;
+  fetch(`/api/store/apps/${encodeURIComponent(app.id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({markOpened: true}),
+    keepalive: true,
+  }).catch(() => {});
 
   if (app.kind === 'internal' && app.internalRoute) {
     openInternalApp(app.internalRoute);
@@ -397,6 +647,7 @@ async function launchApp(app) {
 }
 
 function closeAppModal() {
+  setTelemetrySubscription(false);
   clearInterval(activeSlideShowTimer);
   activeSlideShowTimer = null;
   if (activeVideoEl) {
@@ -406,17 +657,29 @@ function closeAppModal() {
   document.getElementById('app-modal').classList.add('hidden');
   document.getElementById('modal-body').innerHTML = '';
   document.getElementById('modal-header-extra').innerHTML = '';
+  invalidateFocusCache();
+  const first = getVisibleFocusables()[0];
+  if (first) setTvFocus(first);
 }
 
 function openAppModal(title, renderFn) {
+  setTelemetrySubscription(false);
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-header-extra').innerHTML = '';
   const body = document.getElementById('modal-body');
   body.innerHTML = '';
   document.getElementById('app-modal').classList.remove('hidden');
-  renderFn(body);
-  const first = body.querySelector('[data-focusable="true"]');
-  if (first) setTvFocus(first);
+  const maybePromise = renderFn(body);
+  invalidateFocusCache();
+  const focusFirst = () => {
+    invalidateFocusCache();
+    const first = body.querySelector('[data-focusable="true"]') || document.getElementById('modal-back-btn');
+    if (first) setTvFocus(first);
+  };
+  focusFirst();
+  if (maybePromise && typeof maybePromise.then === 'function') {
+    maybePromise.then(focusFirst).catch(() => {});
+  }
 }
 
 // --- Internal Apps ---
@@ -745,6 +1008,7 @@ async function openWeatherApp() {
       } catch (err) {
         body.innerHTML = `<div class="setting-row"><div><div class="setting-row-title">Weather unavailable</div><div class="setting-row-desc">${esc(err.message)}</div></div></div>`;
       }
+      invalidateFocusCache();
     };
     loadCity(osState.weatherCity || 'London');
   });
@@ -899,23 +1163,29 @@ async function openSettingsApp(initialSection = 'network') {
     const navEl = document.getElementById('settings-nav');
     const panelEl = document.getElementById('settings-panel');
 
+    sections.forEach((s) => {
+      const b = document.createElement('button');
+      b.className = `settings-nav-btn ${s.id === activeSection ? 'active' : ''}`;
+      b.dataset.secId = s.id;
+      b.setAttribute('data-focusable', 'true');
+      b.textContent = s.label;
+      b.onclick = () => {
+        activeSection = s.id;
+        renderNav();
+        renderPanel();
+      };
+      navEl.appendChild(b);
+    });
+
     const renderNav = () => {
-      navEl.innerHTML = '';
-      sections.forEach((s) => {
-        const b = document.createElement('button');
-        b.className = `settings-nav-btn ${s.id === activeSection ? 'active' : ''}`;
-        b.setAttribute('data-focusable', 'true');
-        b.textContent = s.label;
-        b.onclick = () => {
-          activeSection = s.id;
-          renderNav();
-          renderPanel();
-        };
-        navEl.appendChild(b);
-      });
+      const btns = navEl.children;
+      for (let i = 0; i < btns.length; i++) {
+        btns[i].classList.toggle('active', btns[i].dataset.secId === activeSection);
+      }
     };
 
     const renderPanel = async () => {
+      setTelemetrySubscription(activeSection === 'hardware');
       panelEl.innerHTML = '<div style="color:var(--text-muted)">Querying Linux subsystem...</div>';
 
       if (activeSection === 'network') {
@@ -964,7 +1234,15 @@ async function openSettingsApp(initialSection = 'network') {
         return renderPanel();
       } else if (activeSection === 'display') {
         const disp = await api('/api/display/modes');
+        const ultraPerf = osState.ultraPerformanceMode !== false;
         panelEl.innerHTML = `
+          <div class="setting-row">
+            <div>
+              <div class="setting-row-title">Ultra Performance Mode (Pi Zero 2 W Default)</div>
+              <div class="setting-row-desc">Disables wallpaper blending, animations, shadows, and blur for &lt;100 ms input response</div>
+            </div>
+            <button id="ultra-perf-btn" class="tv-btn ${ultraPerf ? 'tv-btn-primary' : 'tv-btn-secondary'}" data-focusable="true">${ultraPerf ? 'Enabled' : 'Disabled'}</button>
+          </div>
           <div class="setting-row">
             <div>
               <div class="setting-row-title">HDMI Resolution &amp; Refresh Rate</div>
@@ -997,7 +1275,7 @@ async function openSettingsApp(initialSection = 'network') {
             </div>
           </div>
           <div class="setting-row">
-            <div><div class="setting-row-title">Wallpaper</div><div class="setting-row-desc">Choose system background</div></div>
+            <div><div class="setting-row-title">Wallpaper (720p WebP · Active when Ultra Performance is off)</div><div class="setting-row-desc">Choose system background</div></div>
             <div style="display:flex;gap:8px;">
               <button id="wp-1" class="tv-btn tv-btn-secondary" data-focusable="true">Aurora</button>
               <button id="wp-2" class="tv-btn tv-btn-secondary" data-focusable="true">Alpine</button>
@@ -1005,10 +1283,16 @@ async function openSettingsApp(initialSection = 'network') {
             </div>
           </div>
           <div class="setting-row">
-            <div><div class="setting-row-title">Low-Memory Mode (512 MB RAM Optimization)</div><div class="setting-row-desc">Disables blur compositing and shortens transitions</div></div>
+            <div><div class="setting-row-title">Low-Memory Mode (512 MB RAM Optimization)</div><div class="setting-row-desc">Disables blur compositing and effects</div></div>
             <button id="low-mem-btn" class="tv-btn ${osState.lowMemoryMode ? 'tv-btn-primary' : 'tv-btn-secondary'}" data-focusable="true">${osState.lowMemoryMode ? 'Enabled' : 'Disabled'}</button>
           </div>
         `;
+        document.getElementById('ultra-perf-btn').onclick = async () => {
+          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({ultraPerformanceMode: !ultraPerf})});
+          osState = r.state;
+          applyThemeAndPreferences();
+          renderPanel();
+        };
         document.getElementById('disp-apply').onclick = async () => {
           const r = await api('/api/display/mode', {
             method: 'POST',
@@ -1048,17 +1332,17 @@ async function openSettingsApp(initialSection = 'network') {
           };
         });
         document.getElementById('wp-1').onclick = async () => {
-          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_wallpaper_aurora_1795942572077.jpg'})});
+          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_wallpaper_aurora_1795942572077.webp'})});
           osState = r.state;
           applyThemeAndPreferences();
         };
         document.getElementById('wp-2').onclick = async () => {
-          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_wallpaper_horizon_1795942574408.jpg'})});
+          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_wallpaper_horizon_1795942574408.webp'})});
           osState = r.state;
           applyThemeAndPreferences();
         };
         document.getElementById('wp-3').onclick = async () => {
-          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_banner_nature_1795942574378.jpg'})});
+          const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({wallpaper: '/src/assets/images/novatv_banner_nature_1795942574378.webp'})});
           osState = r.state;
           applyThemeAndPreferences();
         };
@@ -1097,22 +1381,39 @@ async function openSettingsApp(initialSection = 'network') {
         const stats = await api('/api/system/stats');
         panelEl.innerHTML = `
           <div class="stat-grid">
-            <div class="stat-tile"><div class="stat-label">CPU Utilization</div><div class="stat-value">${stats.cpuPercent !== null ? `${stats.cpuPercent}%` : 'Unavailable'}</div></div>
-            <div class="stat-tile"><div class="stat-label">CPU Temperature</div><div class="stat-value">${stats.temperature.available ? `${stats.temperature.celsius}°C` : 'No sensor'}</div></div>
-            <div class="stat-tile"><div class="stat-label">RAM Usage</div><div class="stat-value">${stats.memory.usedMb} / ${stats.memory.totalMb} MB</div></div>
-            <div class="stat-tile"><div class="stat-label">ZRAM / Swap</div><div class="stat-value">${stats.memory.zramActive ? 'ZRAM Active' : `${stats.memory.swapUsedMb}/${stats.memory.swapTotalMb} MB`}</div></div>
+            <div class="stat-tile"><div class="stat-label">CPU Utilization</div><div class="stat-value" id="hw-cpu">${stats.cpuPercent !== null ? `${stats.cpuPercent}%` : 'Unavailable'}</div></div>
+            <div class="stat-tile"><div class="stat-label">CPU Temperature</div><div class="stat-value" id="hw-temp">${stats.temperature.available ? `${stats.temperature.celsius}°C` : 'No sensor'}</div></div>
+            <div class="stat-tile"><div class="stat-label">RAM Usage</div><div class="stat-value" id="hw-ram">${stats.memory.usedMb} / ${stats.memory.totalMb} MB</div></div>
+            <div class="stat-tile"><div class="stat-label">ZRAM / Swap</div><div class="stat-value" id="hw-zram">${stats.memory.zramActive ? 'ZRAM Active' : `${stats.memory.swapUsedMb}/${stats.memory.swapTotalMb} MB`}</div></div>
             <div class="stat-tile"><div class="stat-label">Root Storage</div><div class="stat-value">${stats.storage ? `${stats.storage.usedGb}/${stats.storage.totalGb} GB` : 'Unavailable'}</div></div>
-            <div class="stat-tile"><div class="stat-label">Kernel / Arch</div><div class="stat-value">${esc(stats.arch)}</div></div>
+            <div class="stat-tile"><div class="stat-label">Input Latency (Last / P95)</div><div class="stat-value" id="hw-latency">${perfStats.samples.length ? `${perfStats.lastMs} / ${perfStats.p95Ms} ms` : 'Press D-pad'}</div></div>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-row-title">Host Linux Kernel</div>
-              <div class="setting-row-desc">${esc(stats.release)} · Uptime ${Math.floor(stats.uptimeSeconds / 60)} min</div>
+              <div class="setting-row-title">UI &amp; Focus Cache Diagnostics</div>
+              <div class="setting-row-desc" id="hw-perf-desc">Cache hits: ${perfStats.focusCacheHits} · Rebuilds: ${perfStats.focusCacheRebuilds} · Deduped inputs: ${perfStats.dedupedInputs} · DOM nodes: ${document.getElementsByTagName('*').length}</div>
             </div>
-            <button id="hw-refresh" class="tv-btn tv-btn-secondary" data-focusable="true">Refresh Telemetry</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="hw-bench-btn" class="tv-btn tv-btn-primary" data-focusable="true">Run 20-Step D-Pad Benchmark</button>
+              <button id="hw-refresh" class="tv-btn tv-btn-secondary" data-focusable="true">Refresh Telemetry</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-row-title">Host Linux Kernel (${esc(stats.arch)})</div>
+              <div class="setting-row-desc">${esc(stats.release)} · Uptime ${Math.floor(stats.uptimeSeconds / 60)} min · Live updates via WebSocket</div>
+            </div>
           </div>
         `;
         document.getElementById('hw-refresh').onclick = () => renderPanel();
+        document.getElementById('hw-bench-btn').onclick = async () => {
+          const out = await runInputLatencyBenchmark(20);
+          const latEl = document.getElementById('hw-latency');
+          const descEl = document.getElementById('hw-perf-desc');
+          if (latEl) latEl.textContent = `${out.avgMs} / ${out.p95Ms} ms`;
+          if (descEl) descEl.textContent = `Benchmark 20 steps: avg ${out.avgMs} ms, p95 ${out.p95Ms} ms, max ${out.maxMs} ms · Cache hits: ${perfStats.focusCacheHits} · Rebuilds: ${perfStats.focusCacheRebuilds}`;
+          showToast(`D-Pad Benchmark: avg ${out.avgMs} ms, p95 ${out.p95Ms} ms`);
+        };
       } else if (activeSection === 'remote') {
         const [bt, profData, pinInfo] = await Promise.all([
           api('/api/bluetooth/state'),
@@ -1411,10 +1712,11 @@ async function openSettingsApp(initialSection = 'network') {
           }
         };
       }
+      invalidateFocusCache();
     };
 
     renderNav();
-    renderPanel();
+    await renderPanel();
   });
 }
 
@@ -1606,20 +1908,36 @@ function openSideDrawer(title, renderFn) {
   const body = document.getElementById('drawer-body');
   body.innerHTML = '';
   document.getElementById('side-drawer').classList.remove('hidden');
-  renderFn(body);
-  const first = body.querySelector('[data-focusable="true"]');
-  if (first) setTvFocus(first);
+  const maybePromise = renderFn(body);
+  invalidateFocusCache();
+  const focusFirst = () => {
+    invalidateFocusCache();
+    const first = body.querySelector('[data-focusable="true"]') || document.getElementById('drawer-close-btn');
+    if (first) setTvFocus(first);
+  };
+  focusFirst();
+  if (maybePromise && typeof maybePromise.then === 'function') {
+    maybePromise.then(focusFirst).catch(() => {});
+  }
 }
 
 function openQuickSettingsDrawer() {
   openSideDrawer('Quick Settings', (body) => {
+    const ultraPerf = osState.ultraPerformanceMode !== false;
     body.innerHTML = `
+      <button id="qs-ultraperf" class="tv-btn ${ultraPerf ? 'tv-btn-primary' : 'tv-btn-secondary'}" data-focusable="true">Ultra Performance: ${ultraPerf ? 'On' : 'Off'}</button>
       <button id="qs-theme" class="tv-btn tv-btn-secondary" data-focusable="true">Switch Theme (${osState.theme === 'dark' ? 'Dark' : 'Light'})</button>
       <button id="qs-lowmem" class="tv-btn tv-btn-secondary" data-focusable="true">Low-Memory Mode: ${osState.lowMemoryMode ? 'On' : 'Off'}</button>
       <button id="qs-ss" class="tv-btn tv-btn-secondary" data-focusable="true">Start Screensaver Now</button>
       <button id="qs-pair" class="tv-btn tv-btn-secondary" data-focusable="true">Pair Smartphone Remote</button>
       <button id="qs-all" class="tv-btn tv-btn-primary" data-focusable="true">Open All Settings</button>
     `;
+    document.getElementById('qs-ultraperf').onclick = async () => {
+      const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({ultraPerformanceMode: !ultraPerf})});
+      osState = r.state;
+      applyThemeAndPreferences();
+      openQuickSettingsDrawer();
+    };
     document.getElementById('qs-theme').onclick = async () => {
       const r = await api('/api/settings', {method: 'PATCH', body: JSON.stringify({theme: osState.theme === 'dark' ? 'light' : 'dark'})});
       osState = r.state;
@@ -1634,14 +1952,17 @@ function openQuickSettingsDrawer() {
     };
     document.getElementById('qs-ss').onclick = () => {
       document.getElementById('side-drawer').classList.add('hidden');
-      document.getElementById('screensaver').classList.remove('hidden');
+      invalidateFocusCache();
+      showScreensaver();
     };
     document.getElementById('qs-pair').onclick = () => {
       document.getElementById('side-drawer').classList.add('hidden');
+      invalidateFocusCache();
       openInternalApp('settings', 'remote');
     };
     document.getElementById('qs-all').onclick = () => {
       document.getElementById('side-drawer').classList.add('hidden');
+      invalidateFocusCache();
       openInternalApp('settings', 'network');
     };
   });
@@ -1680,6 +2001,12 @@ function openUniversalSearch() {
 function connectTvWebSocket() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws?role=tv`);
+  tvWs = ws;
+  ws.onopen = () => {
+    if (telemetryActive) {
+      ws.send(JSON.stringify({type: 'telemetry:subscribe'}));
+    }
+  };
   ws.onmessage = async (ev) => {
     try {
       const msg = JSON.parse(ev.data);
@@ -1687,6 +2014,17 @@ function connectTvWebSocket() {
         osState = await api('/api/state');
         applyThemeAndPreferences();
         renderHome();
+      } else if (msg.event === 'telemetry:update') {
+        const cpuEl = document.getElementById('hw-cpu');
+        const tempEl = document.getElementById('hw-temp');
+        const ramEl = document.getElementById('hw-ram');
+        const zramEl = document.getElementById('hw-zram');
+        const latEl = document.getElementById('hw-latency');
+        if (cpuEl && msg.cpuPercent !== null && msg.cpuPercent !== undefined) cpuEl.textContent = `${msg.cpuPercent}%`;
+        if (tempEl && msg.temperature) tempEl.textContent = msg.temperature.available ? `${msg.temperature.celsius}°C` : 'No sensor';
+        if (ramEl && msg.memory) ramEl.textContent = `${msg.memory.usedMb} / ${msg.memory.totalMb} MB`;
+        if (zramEl && msg.memory) zramEl.textContent = msg.memory.zramActive ? 'ZRAM Active' : `${msg.memory.swapUsedMb}/${msg.memory.swapTotalMb} MB`;
+        if (latEl && perfStats.samples.length) latEl.textContent = `${perfStats.lastMs} / ${perfStats.p95Ms} ms`;
       } else if (msg.event === 'remote:paired') {
         showToast(`Paired remote: ${msg.deviceName}`);
         osState = await api('/api/state');
@@ -1699,25 +2037,42 @@ function connectTvWebSocket() {
           window._pendingLearnHandler(msg);
         }
       } else if (msg.event === 'system:sleep') {
-        document.getElementById('screensaver').classList.remove('hidden');
+        showScreensaver();
       }
     } catch {
       // ignore malformed messages
     }
   };
-  ws.onclose = () => setTimeout(connectTvWebSocket, 3000);
+  ws.onclose = () => {
+    if (tvWs === ws) tvWs = null;
+    setTimeout(connectTvWebSocket, 3000);
+  };
+}
+
+function triggerFocusedClick() {
+  const el = currentFocusEl || document.activeElement;
+  if (el && typeof el.click === 'function') el.click();
 }
 
 function handleRemoteCommand(cmd) {
   if (!cmd) return;
+  const now = performance.now();
+  if (cmd.source === 'evdev') {
+    if (lastLocalInput.type === cmd.type && (now - lastLocalInput.ts) < DEDUP_WINDOW_MS) {
+      perfStats.dedupedInputs += 1;
+      return;
+    }
+    lastEvdevInput.type = cmd.type;
+    lastEvdevInput.ts = now;
+  }
+
+  const t0 = now;
   if (cmd.type === 'nav:up') moveSpatialFocus('up');
   else if (cmd.type === 'nav:down') moveSpatialFocus('down');
   else if (cmd.type === 'nav:left') moveSpatialFocus('left');
   else if (cmd.type === 'nav:right') moveSpatialFocus('right');
-  else if (cmd.type === 'nav:select') {
-    const el = document.querySelector('.tv-focused') || document.activeElement;
-    if (el && typeof el.click === 'function') el.click();
-  } else if (cmd.type === 'nav:back') handleTvBack();
+  else if (cmd.type === 'nav:select') triggerFocusedClick();
+  else if (cmd.type === 'nav:back') handleTvBack();
   else if (cmd.type === 'nav:home') handleTvHome();
   else if (cmd.type === 'nav:menu') openQuickSettingsDrawer();
   else if (cmd.type === 'volume:up' || cmd.type === 'volume:down' || cmd.type === 'volume:mute') {
@@ -1758,7 +2113,7 @@ function handleRemoteCommand(cmd) {
       if (focusable && typeof focusable.click === 'function') focusable.click();
     }
   } else if (cmd.type === 'touchpad:scroll') {
-    document.getElementById('tv-content').scrollBy({top: (cmd.dy || 0) * 3, behavior: 'smooth'});
+    document.getElementById('tv-content').scrollBy({top: (cmd.dy || 0) * 3, behavior: 'auto'});
   } else if (cmd.type === 'text:input' && typeof cmd.text === 'string') {
     const osk = document.getElementById('osk-overlay');
     if (!osk.classList.contains('hidden')) {
@@ -1784,14 +2139,70 @@ function handleRemoteCommand(cmd) {
       if (installed[idx]) launchApp(installed[idx]);
     }
   }
+  recordInputLatency(t0);
 }
 
 function wakeScreensaver() {
   idleSeconds = 0;
-  document.getElementById('screensaver').classList.add('hidden');
+  const ss = document.getElementById('screensaver');
+  if (!ss.classList.contains('hidden')) {
+    ss.classList.add('hidden');
+  }
 }
 
+async function runInputLatencyBenchmark(steps = 20) {
+  const dirs = ['down', 'right', 'up', 'left'];
+  const stepSamples = [];
+  for (let i = 0; i < steps; i++) {
+    const dir = dirs[i % dirs.length];
+    const t0 = performance.now();
+    moveSpatialFocus(dir);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const ms = Math.round((performance.now() - t0) * 100) / 100;
+    stepSamples.push(ms);
+    perfStats.samples.push(ms);
+    if (perfStats.samples.length > perfStats.maxSamples) perfStats.samples.shift();
+  }
+  const sorted = [...stepSamples].sort((a, b) => a - b);
+  const avgMs = Math.round((sorted.reduce((a, b) => a + b, 0) / sorted.length) * 100) / 100;
+  const p95Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  const maxMs = sorted[sorted.length - 1];
+  perfStats.lastMs = stepSamples[stepSamples.length - 1];
+  perfStats.avgMs = avgMs;
+  perfStats.p95Ms = p95Ms;
+  perfStats.maxMs = maxMs;
+  return {
+    steps,
+    avgMs,
+    p95Ms,
+    maxMs,
+    cacheHits: perfStats.focusCacheHits,
+    cacheRebuilds: perfStats.focusCacheRebuilds,
+    domNodes: document.getElementsByTagName('*').length,
+  };
+}
+
+window.__novatvPerf = {
+  stats: perfStats,
+  benchmark: runInputLatencyBenchmark,
+  invalidateFocusCache,
+  getFocusCacheSize: () => focusCache.entries.length,
+};
+
 // --- Keyboard & Lifecycle Initialization ---
+const KEY_TO_CMD = {
+  ArrowRight: 'nav:right',
+  ArrowLeft: 'nav:left',
+  ArrowDown: 'nav:down',
+  ArrowUp: 'nav:up',
+  Enter: 'nav:select',
+  Select: 'nav:select',
+  Escape: 'nav:back',
+  Backspace: 'nav:back',
+  BrowserBack: 'nav:back',
+  Home: 'nav:home',
+};
+
 window.addEventListener('keydown', (e) => {
   wakeScreensaver();
   const isTyping = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
@@ -1799,51 +2210,55 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') handleTvBack();
     return;
   }
-  if (e.key === 'ArrowRight') {
-    e.preventDefault();
-    moveSpatialFocus('right');
-  } else if (e.key === 'ArrowLeft') {
-    e.preventDefault();
-    moveSpatialFocus('left');
-  } else if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    moveSpatialFocus('down');
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    moveSpatialFocus('up');
-  } else if (e.key === 'Select') {
-    e.preventDefault();
-    const el = document.querySelector('.tv-focused') || document.activeElement;
-    if (el && typeof el.click === 'function') el.click();
-  } else if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
-    e.preventDefault();
-    handleTvBack();
-  } else if (e.key === 'Home') {
-    e.preventDefault();
-    handleTvHome();
+  const cmdType = KEY_TO_CMD[e.key];
+  if (!cmdType) return;
+  e.preventDefault();
+
+  const now = performance.now();
+  if (lastEvdevInput.type === cmdType && (now - lastEvdevInput.ts) < DEDUP_WINDOW_MS) {
+    perfStats.dedupedInputs += 1;
+    return;
   }
+  lastLocalInput.type = cmdType;
+  lastLocalInput.ts = now;
+
+  if (cmdType === 'nav:right') moveSpatialFocus('right');
+  else if (cmdType === 'nav:left') moveSpatialFocus('left');
+  else if (cmdType === 'nav:down') moveSpatialFocus('down');
+  else if (cmdType === 'nav:up') moveSpatialFocus('up');
+  else if (cmdType === 'nav:select') triggerFocusedClick();
+  else if (cmdType === 'nav:back') handleTvBack();
+  else if (cmdType === 'nav:home') handleTvHome();
+  recordInputLatency(now);
 });
 
-window.addEventListener('mousemove', wakeScreensaver);
-window.addEventListener('click', wakeScreensaver);
+window.addEventListener('resize', invalidateFocusCache, {passive: true});
+window.addEventListener('mousemove', wakeScreensaver, {passive: true});
+window.addEventListener('click', wakeScreensaver, {passive: true});
+
+function scheduleClockUpdates() {
+  updateClock();
+  const msToNextMinute = Math.max(1000, 60000 - (Date.now() % 60000) + 50);
+  setTimeout(() => {
+    updateClock();
+    setInterval(updateClock, 60000);
+  }, msToNextMinute);
+}
 
 async function bootstrap() {
   try {
     osState = await api('/api/state');
     applyThemeAndPreferences();
-    updateClock();
-    setInterval(updateClock, 10000);
+    scheduleClockUpdates();
+
+    // Reduced idle screensaver timer (30s interval instead of 10s; no hero auto-rotation)
     setInterval(() => {
-      heroIdx = (heroIdx + 1) % HERO_SLIDES.length;
-      renderHero();
-    }, 9000);
-    setInterval(() => {
-      idleSeconds += 10;
+      idleSeconds += 30;
       const limit = (osState?.screensaverMinutes || 0) * 60;
       if (limit > 0 && idleSeconds >= limit && osState?.firstBootCompleted) {
-        document.getElementById('screensaver').classList.remove('hidden');
+        showScreensaver();
       }
-    }, 10000);
+    }, 30000);
 
     document.querySelectorAll('.nav-tab').forEach((tab) => {
       tab.onclick = () => {
@@ -1851,13 +2266,21 @@ async function bootstrap() {
         renderHome();
       };
     });
+    document.getElementById('tv-content').addEventListener('scroll', () => {
+      if (!isProgrammaticScroll) invalidateFocusCache();
+    }, {passive: true});
     document.getElementById('btn-search').onclick = openUniversalSearch;
     document.getElementById('btn-notifications').onclick = openNotificationsDrawer;
     document.getElementById('btn-quick-settings').onclick = openQuickSettingsDrawer;
     document.getElementById('btn-profile').onclick = () => openInternalApp('settings', 'remote');
     document.getElementById('btn-open-store-inline').onclick = () => openInternalApp('store');
     document.getElementById('modal-back-btn').onclick = closeAppModal;
-    document.getElementById('drawer-close-btn').onclick = () => document.getElementById('side-drawer').classList.add('hidden');
+    document.getElementById('drawer-close-btn').onclick = () => {
+      document.getElementById('side-drawer').classList.add('hidden');
+      invalidateFocusCache();
+      const first = getVisibleFocusables()[0];
+      if (first) setTvFocus(first);
+    };
 
     renderHero();
     connectTvWebSocket();
@@ -1871,11 +2294,8 @@ async function bootstrap() {
       if (first) setTvFocus(first);
     }
   } finally {
-    setTimeout(() => {
-      const splash = document.getElementById('boot-splash');
-      splash.classList.add('fade-out');
-      setTimeout(() => splash.classList.add('hidden'), 500);
-    }, 850);
+    const splash = document.getElementById('boot-splash');
+    splash.classList.add('hidden');
   }
 }
 
