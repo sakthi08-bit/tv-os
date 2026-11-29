@@ -38,16 +38,14 @@ jobs:
           fi
           npm run build
 
-      - name: Set up QEMU ARM emulation (armhf)
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm
-
-      - name: Install host utilities for Docker pi-gen export
+      - name: Install host QEMU ARM32 and pi-gen export utilities
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xz-utils unzip curl git ca-certificates
+            qemu-user-static binfmt-support xz-utils unzip curl git ca-certificates
+          sudo update-binfmts --enable qemu-arm || true
+          which qemu-arm-static
+          ls -la /proc/sys/fs/binfmt_misc/ || true
 
       - name: Compile NovaTV OS disk image via Docker pi-gen
         run: |

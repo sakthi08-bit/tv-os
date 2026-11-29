@@ -6,6 +6,7 @@ set -e
 
 passwd -l root 2>/dev/null || true
 passwd -l novatv 2>/dev/null || true
+rm -f /etc/sudoers.d/010_pi-nopasswd
 
 if [[ -f /etc/ssh/sshd_config ]]; then
   sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config

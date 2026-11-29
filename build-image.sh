@@ -53,7 +53,7 @@ if [[ "${USE_DOCKER}" != "1" ]] && [[ "${EUID}" -ne 0 ]]; then
 fi
 
 if [[ "${USE_DOCKER}" == "1" ]]; then
-  for cmd in git docker xz sha256sum; do
+  for cmd in git docker xz sha256sum qemu-arm-static; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
       echo "Missing required Docker build dependency: ${cmd}" >&2
       exit 1
@@ -120,6 +120,9 @@ echo "pi-gen HEAD commit: $(git -C "${PIGEN_DIR}" rev-parse --short HEAD)"
 
 log_section "[3/5] Installing NovaTV OS config, packages, systemd units, and Python backend"
 cp "${ROOT_DIR}/config" "${PIGEN_DIR}/config"
+EPHEMERAL_BUILD_PASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+sed -i "s|^FIRST_USER_PASS=.*|FIRST_USER_PASS=\"${EPHEMERAL_BUILD_PASS}\"|" "${PIGEN_DIR}/config"
+
 rm -rf "${PIGEN_DIR}/stage-novatv"
 cp -r "${ROOT_DIR}/stage-novatv" "${PIGEN_DIR}/stage-novatv"
 cp "${ROOT_DIR}/packages" "${PIGEN_DIR}/stage-novatv/00-packages/00-packages"
@@ -152,7 +155,9 @@ cp "${ROOT_DIR}/novatv-kiosk.service" "${PIGEN_DIR}/stage-novatv/03-kiosk-servic
 
 # Export only Lite base + stage-novatv (no desktop stages 3-5)
 rm -f "${PIGEN_DIR}/stage2/EXPORT_IMAGE" "${PIGEN_DIR}/stage3/EXPORT_IMAGE" "${PIGEN_DIR}/stage4/EXPORT_IMAGE" "${PIGEN_DIR}/stage5/EXPORT_IMAGE"
-touch "${PIGEN_DIR}/stage-novatv/EXPORT_IMAGE"
+cat > "${PIGEN_DIR}/stage-novatv/EXPORT_IMAGE" << 'EXP'
+IMG_SUFFIX=""
+EXP
 
 chmod +x "${PIGEN_DIR}/stage-novatv/prerun.sh"
 find "${PIGEN_DIR}/stage-novatv" -name "*.sh" -exec chmod +x {} +
@@ -161,6 +166,23 @@ chmod +x "${PIGEN_DIR}/stage-novatv/02-novatv-app/files/novatv-cec-bridge.py"
 
 echo "Registered binfmt handlers:"
 ls -la /proc/sys/fs/binfmt_misc/ 2>/dev/null || true
+
+capture_container_logs_on_err() {
+  local rc=$?
+  if [[ ${rc} -ne 0 ]] && [[ "${USE_DOCKER}" == "1" ]] && command -v docker >/dev/null 2>&1; then
+    echo "=== Capturing pigen_work logs after failure (exit ${rc}) ==="
+    docker logs pigen_work 2>&1 | tail -n 200 || true
+    docker cp pigen_work:/pi-gen/work/NovaTV-OS-PiZero2W/build.log "${DEPLOY_DIR}/pigen-internal-build.log" 2>/dev/null || true
+    if [[ -f "${DEPLOY_DIR}/pigen-internal-build.log" ]]; then
+      echo "=== Tail of internal pi-gen build.log ==="
+      tail -n 120 "${DEPLOY_DIR}/pigen-internal-build.log" || true
+      cat "${DEPLOY_DIR}/pigen-internal-build.log" >> "${LOG_FILE}" || true
+      rm -f "${DEPLOY_DIR}/pigen-internal-build.log"
+    fi
+  fi
+  return "${rc}"
+}
+trap capture_container_logs_on_err EXIT
 
 log_section "[4/5] Running pi-gen build"
 cd "${PIGEN_DIR}"
