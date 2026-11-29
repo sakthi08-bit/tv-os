@@ -1,0 +1,55 @@
+{
+  "activeProfileId": "jio-stb",
+  "profiles": [
+    {
+      "id": "jio-stb",
+      "name": "Jio Set-Top Box Remote",
+      "description": "Default mapping for Jio / Reliance BLE HID & IR-bridged set-top box remotes",
+      "mappings": {
+        "KEY_UP": "nav:up",
+        "KEY_DOWN": "nav:down",
+        "KEY_LEFT": "nav:left",
+        "KEY_RIGHT": "nav:right",
+        "KEY_ENTER": "nav:select",
+        "KEY_OK": "nav:select",
+        "KEY_HOMEPAGE": "nav:home",
+        "KEY_BACK": "nav:back",
+        "KEY_VOLUMEUP": "volume:up",
+        "KEY_VOLUMEDOWN": "volume:down",
+        "KEY_MUTE": "volume:mute",
+        "KEY_PLAYPAUSE": "media:playpause",
+        "KEY_MENU": "nav:menu",
+        "KEY_0": "num:0",
+        "KEY_1": "num:1",
+        "KEY_2": "num:2",
+        "KEY_3": "num:3",
+        "KEY_4": "num:4",
+        "KEY_5": "num:5",
+        "KEY_6": "num:6",
+        "KEY_7": "num:7",
+        "KEY_8": "num:8",
+        "KEY_9": "num:9",
+        "KEY_TV": "app:jiohotstar",
+        "KEY_VOD": "app:video-player",
+        "KEY_RED": "app:youtube",
+        "KEY_GREEN": "app:jellyfin"
+      }
+    },
+    {
+      "id": "generic-bt",
+      "name": "Generic Bluetooth / USB Remote",
+      "description": "Standard HID media remote and USB keyboard profile",
+      "mappings": {
+        "KEY_UP": "nav:up",
+        "KEY_DOWN": "nav:down",
+        "KEY_LEFT": "nav:left",
+        "KEY_RIGHT": "nav:right",
+        "KEY_ENTER": "nav:select",
+        "KEY_BACKSPACE": "nav:back",
+        "KEY_HOMEPAGE": "nav:home",
+        "KEY_PLAYPAUSE": "media:playpause",
+        "KEY_MENU": "nav:menu"
+      }
+    }
+  ]
+}

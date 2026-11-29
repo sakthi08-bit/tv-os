@@ -1,0 +1,18 @@
+# NovaTV OS — Official Raspberry Pi pi-gen Build Configuration
+# Target: Raspberry Pi Zero 2 W (32-bit armhf for minimal 512 MB RAM footprint)
+
+IMG_NAME="NovaTV-OS-PiZero2W"
+RELEASE="bookworm"
+DEPLOY_COMPRESSION="xz"
+COMPRESSION_LEVEL="6"
+TARGET_HOSTNAME="novatv"
+KEYBOARD_KEYMAP="us"
+KEYBOARD_LAYOUT="English (US)"
+TIMEZONE_DEFAULT="UTC"
+LOCALE_DEFAULT="en_US.UTF-8"
+FIRST_USER_NAME="novatv"
+DISABLE_FIRST_BOOT_USER_RENAME="1"
+ENABLE_SSH="0"
+STAGE_LIST="stage0 stage1 stage2 stage-novatv"
+WPA_COUNTRY="US"
+CLEAN="1"

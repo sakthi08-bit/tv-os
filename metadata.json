@@ -1,0 +1,6 @@
+{
+  "name": "NovaTV OS",
+  "description": "Standalone Smart TV operating system and Raspberry Pi Zero 2 W bootable image build suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

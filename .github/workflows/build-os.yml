@@ -1,0 +1,48 @@
+name: Build NovaTV OS Image (Pi Zero 2 W)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-novatv-os:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout NovaTV OS repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for static UI compilation
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install pi-gen & ARM emulation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            coreutils quilt parted qemu-user-static binfmt-support \
+            debootstrap zerofree zip dosfstools libarchive-tools \
+            libcap2-bin grep rsync xz-utils file git curl bc kpartx
+
+      - name: Enable QEMU ARM binfmt support
+        run: |
+          sudo update-binfmts --enable qemu-arm || true
+
+      - name: Compile NovaTV OS disk image
+        run: |
+          chmod +x build-image.sh first-boot.sh kiosk.sh
+          sudo ./build-image.sh
+
+      - name: Upload NovaTV-OS-PiZero2W.img.xz, SHA256SUMS, and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaTV-OS-PiZero2W
+          path: |
+            deploy/NovaTV-OS-PiZero2W.img.xz
+            deploy/SHA256SUMS
+            deploy/build-os.log
+          retention-days: 30

@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovaTV OS</title>
+  <link rel="stylesheet" href="/tv/styles.css" />
+</head>
+<body>
+  <!-- Animated Boot Splash -->
+  <div id="boot-splash" class="boot-splash" aria-hidden="true">
+    <div class="boot-logo-wrap">
+      <svg class="boot-mark" viewBox="0 0 64 64" width="64" height="64" fill="none">
+        <rect x="6" y="12" width="52" height="36" rx="8" stroke="currentColor" stroke-width="3.5" />
+        <path d="M26 24L41 30L26 36V24Z" fill="currentColor" />
+        <path d="M22 54H42" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" />
+      </svg>
+      <div class="boot-wordmark">NovaTV</div>
+      <div class="boot-sub">Smart TV Operating System</div>
+    </div>
+  </div>
+
+  <!-- Ambient Wallpaper Layer -->
+  <div id="wallpaper-layer" class="wallpaper-layer"></div>
+  <div class="wallpaper-scrim"></div>
+
+  <!-- Virtual Smartphone Touchpad Cursor -->
+  <div id="tv-cursor" class="tv-cursor hidden" aria-hidden="true"></div>
+
+  <!-- First-Boot Setup Wizard -->
+  <section id="setup-wizard" class="setup-wizard hidden" aria-label="First Boot Setup">
+    <div class="setup-card">
+      <div class="setup-header">
+        <div>
+          <span class="setup-step-label" id="setup-step-counter">Step 1 of 8</span>
+          <h1 id="setup-title">Welcome to NovaTV OS</h1>
+        </div>
+        <div class="setup-brand">NovaTV</div>
+      </div>
+      <div id="setup-body" class="setup-body"></div>
+      <div class="setup-footer">
+        <button id="setup-back-btn" class="tv-btn tv-btn-ghost" data-focusable="true">Back</button>
+        <div class="setup-dots" id="setup-dots"></div>
+        <button id="setup-next-btn" class="tv-btn tv-btn-primary" data-focusable="true">Continue</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Smart TV Shell -->
+  <main id="tv-shell" class="tv-shell hidden">
+    <!-- Top Status & Navigation Bar -->
+    <header class="tv-topbar">
+      <div class="topbar-left">
+        <div class="brand-lockup">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none" aria-hidden="true">
+            <rect x="3" y="6" width="26" height="18" rx="4" stroke="currentColor" stroke-width="2.2" />
+            <path d="M13 11.5L21 15L13 18.5V11.5Z" fill="currentColor" />
+          </svg>
+          <span class="brand-name">NovaTV</span>
+        </div>
+        <nav class="topbar-nav" aria-label="Home Categories">
+          <button class="nav-tab active" data-tab="all" data-focusable="true">Home</button>
+          <button class="nav-tab" data-tab="streaming" data-focusable="true">Streaming</button>
+          <button class="nav-tab" data-tab="media" data-focusable="true">Media</button>
+          <button class="nav-tab" data-tab="utility" data-focusable="true">Apps</button>
+        </nav>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-search" class="icon-btn" title="Universal Search" data-focusable="true" aria-label="Search">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Search</span>
+        </button>
+        <button id="btn-notifications" class="icon-btn" title="Notifications" data-focusable="true" aria-label="Notifications">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span id="notif-count" class="notif-count"></span>
+        </button>
+        <button id="btn-quick-settings" class="icon-btn" title="Quick Settings" data-focusable="true" aria-label="Quick Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button id="btn-profile" class="profile-btn" data-focusable="true" aria-label="Switch Profile">
+          <span id="profile-avatar" class="profile-avatar">L</span>
+          <span id="profile-name">Living Room</span>
+        </button>
+        <div class="clock-block">
+          <div id="clock-time" class="clock-time">00:00</div>
+          <div id="clock-date" class="clock-date">Nov 29</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Scrollable TV Content Canvas -->
+    <div id="tv-content" class="tv-content">
+      <!-- Featured Hero Banner -->
+      <section class="hero-banner" aria-label="Featured Content">
+        <img id="hero-img" src="/src/assets/images/novatv_banner_cinema_1795942573993.jpg" alt="Featured Cinema Showcase" class="hero-img" />
+        <div class="hero-scrim"></div>
+        <div class="hero-meta">
+          <div class="hero-kicker" id="hero-kicker">Featured Media · Hardware Accelerated</div>
+          <h1 class="hero-title" id="hero-title">Orbital Horizon</h1>
+          <p class="hero-desc" id="hero-desc">Stream local 1080p films from USB drives with MPV hardware decoding, multi-track audio, and external SRT subtitles.</p>
+          <div class="hero-actions">
+            <button id="hero-primary-btn" class="tv-btn tv-btn-primary" data-focusable="true">Open Video Player</button>
+            <button id="hero-secondary-btn" class="tv-btn tv-btn-secondary" data-focusable="true">Browse Store</button>
+          </div>
+        </div>
+        <div class="hero-indicators" id="hero-indicators"></div>
+      </section>
+
+      <!-- Favorites & Recent Row -->
+      <section class="shelf-section" id="favorites-section">
+        <div class="section-head">
+          <h2>Favorites &amp; Recent</h2>
+          <span class="section-hint">Press Enter to launch · Long-press or Edit in Store</span>
+        </div>
+        <div id="favorites-row" class="cards-row"></div>
+      </section>
+
+      <!-- Installed Applications Grid -->
+      <section class="shelf-section">
+        <div class="section-head">
+          <h2 id="apps-grid-title">All Applications</h2>
+          <button id="btn-open-store-inline" class="tv-link-btn" data-focusable="true">Manage in App Store</button>
+        </div>
+        <div id="apps-grid" class="apps-grid"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal / Fullscreen Internal App Overlay -->
+  <div id="app-modal" class="app-modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-surface">
+      <div class="modal-topbar">
+        <div class="modal-title-group">
+          <button id="modal-back-btn" class="tv-btn tv-btn-ghost" data-focusable="true">Back</button>
+          <h2 id="modal-title">Application</h2>
+        </div>
+        <div id="modal-header-extra" class="modal-header-extra"></div>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Quick Settings & Notification Drawer -->
+  <aside id="side-drawer" class="side-drawer hidden" aria-label="Quick Panel">
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h2 id="drawer-title">Quick Settings</h2>
+        <button id="drawer-close-btn" class="tv-btn tv-btn-ghost" data-focusable="true">Close</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </aside>
+
+  <!-- On-Screen TV Remote Virtual Keyboard -->
+  <div id="osk-overlay" class="osk-overlay hidden" role="dialog" aria-label="On-Screen Keyboard">
+    <div class="osk-card">
+      <div class="osk-preview-row">
+        <span id="osk-label" class="osk-label">Enter Text</span>
+        <input id="osk-input" class="osk-input" type="text" readonly />
+      </div>
+      <div id="osk-keys" class="osk-keys"></div>
+      <div class="osk-actions">
+        <button id="osk-space" class="tv-btn tv-btn-secondary" data-focusable="true">Space</button>
+        <button id="osk-backspace" class="tv-btn tv-btn-secondary" data-focusable="true">Backspace</button>
+        <button id="osk-clear" class="tv-btn tv-btn-ghost" data-focusable="true">Clear</button>
+        <button id="osk-cancel" class="tv-btn tv-btn-ghost" data-focusable="true">Cancel</button>
+        <button id="osk-done" class="tv-btn tv-btn-primary" data-focusable="true">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Screensaver Overlay -->
+  <div id="screensaver" class="screensaver hidden" aria-hidden="true">
+    <img src="/src/assets/images/novatv_banner_nature_1795942574378.jpg" alt="" class="screensaver-bg" />
+    <div class="screensaver-scrim"></div>
+    <div class="screensaver-clock">
+      <div id="ss-time" class="ss-time">00:00</div>
+      <div id="ss-date" class="ss-date">NovaTV OS · Press any key to wake</div>
+    </div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="tv-toast" class="tv-toast hidden" role="status"></div>
+
+  <script type="module" src="/tv/app.js"></script>
+</body>
+</html>

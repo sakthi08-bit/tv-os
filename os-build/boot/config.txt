@@ -1,0 +1,29 @@
+# NovaTV OS — Raspberry Pi Zero 2 W Boot Configuration
+# Optimized for VideoCore IV, HDMI audio/video, and 512 MB RAM
+
+[pi02]
+arm_64bit=0
+
+[all]
+# KMS display driver for VideoCore IV hardware acceleration
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+
+# Reserve 128 MB for VideoCore IV GPU while leaving 384 MB + ZRAM for Linux/Chromium
+gpu_mem=128
+
+# HDMI output & audio defaults
+hdmi_drive=2
+disable_overscan=1
+dtparam=audio=on
+dtparam=spi=off
+dtparam=i2c_arm=off
+
+# Fast silent boot
+boot_delay=0
+disable_splash=1
+initial_turbo=30
+
+# Hardware watchdog
+dtparam=watchdog=on

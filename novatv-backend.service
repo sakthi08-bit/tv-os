@@ -1,0 +1,21 @@
+[Unit]
+Description=NovaTV OS Linux Management & Remote Input Backend
+After=network-online.target bluetooth.service novatv-firstboot.service
+Wants=network-online.target bluetooth.service
+
+[Service]
+Type=simple
+User=novatv
+Group=novatv
+WorkingDirectory=/opt/novatv-os
+Environment=NOVATV_PORT=3000
+Environment=NOVATV_DATA_DIR=/var/lib/novatv
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/novatv-os/backend/server.py
+Restart=always
+RestartSec=2
+MemoryMax=110M
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target
