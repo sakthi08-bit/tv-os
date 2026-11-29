@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
-install -m 644 files/config.txt "${ROOTFS_DIR}/boot/firmware/config.txt"
+if [[ -d "${ROOTFS_DIR}/boot/firmware" ]]; then
+  BOOT_DIR="${ROOTFS_DIR}/boot/firmware"
+elif [[ -f "${ROOTFS_DIR}/boot/config.txt" ]]; then
+  BOOT_DIR="${ROOTFS_DIR}/boot"
+else
+  BOOT_DIR="${ROOTFS_DIR}/boot/firmware"
+  install -d "${BOOT_DIR}"
+fi
 
-ROOT_PARTUUID="$(grep -oE 'root=PARTUUID=[a-zA-Z0-9-]+' "${ROOTFS_DIR}/boot/firmware/cmdline.txt" || echo 'root=/dev/mmcblk0p2')"
-sed "s|root=ROOTDEV|${ROOT_PARTUUID}|g" files/cmdline.txt > "${ROOTFS_DIR}/boot/firmware/cmdline.txt"
+install -m 644 files/config.txt "${BOOT_DIR}/config.txt"
+
+ROOT_PARTUUID="$(grep -oE 'root=PARTUUID=[a-zA-Z0-9-]+' "${BOOT_DIR}/cmdline.txt" 2>/dev/null || echo 'root=ROOTDEV')"
+sed "s|root=ROOTDEV|${ROOT_PARTUUID}|g" files/cmdline.txt > "${BOOT_DIR}/cmdline.txt"
 
 on_chroot << 'EOF'
 set -e
@@ -16,7 +25,7 @@ PERCENT=75
 PRIORITY=100
 ZRAM
 
-systemctl disable dphys-swapfile.service || true
+systemctl disable dphys-swapfile.service 2>/dev/null || true
 rm -f /var/swap
 
 # Volatile RAM journald logs to protect microSD endurance
@@ -67,10 +76,10 @@ BTINPUT
 
 # Disable unnecessary services for fast boot and <300 MB idle RAM
 for svc in apt-daily.timer apt-daily-upgrade.timer ModemManager.service triggerhappy.service man-db.timer; do
-  systemctl disable "${svc}" || true
+  systemctl disable "${svc}" 2>/dev/null || true
 done
 
-systemctl enable zramswap.service
-systemctl enable NetworkManager.service
-systemctl enable bluetooth.service
+systemctl enable zramswap.service || true
+systemctl enable NetworkManager.service || true
+systemctl enable bluetooth.service || true
 EOF

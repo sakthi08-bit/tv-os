@@ -1811,7 +1811,11 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
     moveSpatialFocus('up');
-  } else if (e.key === 'Escape' || e.key === 'Backspace') {
+  } else if (e.key === 'Select') {
+    e.preventDefault();
+    const el = document.querySelector('.tv-focused') || document.activeElement;
+    if (el && typeof el.click === 'function') el.click();
+  } else if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
     e.preventDefault();
     handleTvBack();
   } else if (e.key === 'Home') {

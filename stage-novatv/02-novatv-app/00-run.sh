@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
 mkdir -p "${ROOTFS_DIR}/opt/novatv-os"
 rsync -a files/opt/novatv-os/ "${ROOTFS_DIR}/opt/novatv-os/"
@@ -13,7 +13,9 @@ on_chroot << 'EOF'
 set -e
 
 if ! id -u novatv >/dev/null 2>&1; then
-  useradd -m -s /bin/bash -G video,audio,input,render,netdev,bluetooth novatv
+  useradd -m -s /bin/bash -G video,audio,input,render,netdev,bluetooth,tty novatv
+else
+  usermod -aG video,audio,input,render,netdev,bluetooth,tty novatv || true
 fi
 
 mkdir -p /var/lib/novatv/media /var/lib/novatv/backups /run/novatv

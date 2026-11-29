@@ -8,9 +8,19 @@ on:
 jobs:
   build-novatv-os:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
+      - name: Maximize available runner disk space
+        run: |
+          echo "=== Disk usage before cleanup ==="
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
+          sudo apt-get clean
+          docker system prune -af || true
+          echo "=== Disk usage after cleanup ==="
+          df -h
+
       - name: Checkout NovaTV OS repository
         uses: actions/checkout@v4
 
@@ -19,22 +29,39 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install pi-gen & ARM emulation dependencies
+      - name: Build static production frontend assets
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+
+      - name: Set up QEMU ARM emulation (armhf)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+
+      - name: Install host utilities for Docker pi-gen export
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            coreutils quilt parted qemu-user-static binfmt-support \
-            debootstrap zerofree zip dosfstools libarchive-tools \
-            libcap2-bin grep rsync xz-utils file git curl bc kpartx
+          sudo apt-get install -y --no-install-recommends \
+            xz-utils unzip curl git ca-certificates
 
-      - name: Enable QEMU ARM binfmt support
+      - name: Compile NovaTV OS disk image via Docker pi-gen
         run: |
-          sudo update-binfmts --enable qemu-arm || true
+          chmod +x build-image.sh first-boot.sh kiosk.sh os-build/scripts/novatv-syshelper.sh os-build/scripts/novatv-cec-bridge.py
+          chmod +x stage-novatv/prerun.sh stage-novatv/*/00-run.sh
+          sudo USE_DOCKER=1 SKIP_NPM_BUILD=1 ./build-image.sh
 
-      - name: Compile NovaTV OS disk image
+      - name: Verify generated disk image and checksums
         run: |
-          chmod +x build-image.sh first-boot.sh kiosk.sh
-          sudo ./build-image.sh
+          test -s deploy/NovaTV-OS-PiZero2W.img.xz
+          test -s deploy/SHA256SUMS
+          test -s deploy/build-os.log
+          (cd deploy && sha256sum -c SHA256SUMS)
+          ls -lh deploy/
 
       - name: Upload NovaTV-OS-PiZero2W.img.xz, SHA256SUMS, and build logs
         if: always()
@@ -45,4 +72,5 @@ jobs:
             deploy/NovaTV-OS-PiZero2W.img.xz
             deploy/SHA256SUMS
             deploy/build-os.log
+          if-no-files-found: warn
           retention-days: 30

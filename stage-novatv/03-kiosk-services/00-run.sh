@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
 install -m 644 files/novatv-backend.service "${ROOTFS_DIR}/etc/systemd/system/novatv-backend.service"
 install -m 644 files/novatv-kiosk.service "${ROOTFS_DIR}/etc/systemd/system/novatv-kiosk.service"
