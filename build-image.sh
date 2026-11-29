@@ -164,37 +164,80 @@ find "${PIGEN_DIR}/stage-novatv" -name "*.sh" -exec chmod +x {} +
 chmod +x "${PIGEN_DIR}/stage-novatv/02-novatv-app/files/novatv-syshelper"
 chmod +x "${PIGEN_DIR}/stage-novatv/02-novatv-app/files/novatv-cec-bridge.py"
 
+if [[ "${PREPARE_ONLY:-0}" == "1" ]]; then
+  log_section "Preparation Complete (PREPARE_ONLY=1)"
+  ls -la "${PIGEN_DIR}"
+  ls -laR "${PIGEN_DIR}/stage-novatv"
+  exit 0
+fi
+
 echo "Registered binfmt handlers:"
 ls -la /proc/sys/fs/binfmt_misc/ 2>/dev/null || true
 
+mkdir -p "${BUILD_WORK}/work" "${PIGEN_DIR}/deploy"
+CONTAINER_NAME="${CONTAINER_NAME:-novatv_pigen_work}"
+
 capture_container_logs_on_err() {
   local rc=$?
-  if [[ ${rc} -ne 0 ]] && [[ "${USE_DOCKER}" == "1" ]] && command -v docker >/dev/null 2>&1; then
-    echo "=== Capturing pigen_work logs after failure (exit ${rc}) ==="
-    docker logs pigen_work 2>&1 | tail -n 200 || true
-    docker cp pigen_work:/pi-gen/work/NovaTV-OS-PiZero2W/build.log "${DEPLOY_DIR}/pigen-internal-build.log" 2>/dev/null || true
-    if [[ -f "${DEPLOY_DIR}/pigen-internal-build.log" ]]; then
-      echo "=== Tail of internal pi-gen build.log ==="
-      tail -n 120 "${DEPLOY_DIR}/pigen-internal-build.log" || true
-      cat "${DEPLOY_DIR}/pigen-internal-build.log" >> "${LOG_FILE}" || true
-      rm -f "${DEPLOY_DIR}/pigen-internal-build.log"
+  if [[ ${rc} -ne 0 ]]; then
+    echo "=== Build failed with exit code ${rc} ==="
+    if [[ "${USE_DOCKER}" == "1" ]] && command -v docker >/dev/null 2>&1; then
+      docker logs "${CONTAINER_NAME}" 2>&1 | tail -n 200 || true
     fi
+    if [[ -f "${BUILD_WORK}/work/${IMG_BASE_NAME}/build.log" ]]; then
+      echo "=== Tail of pi-gen work/${IMG_BASE_NAME}/build.log ==="
+      tail -n 150 "${BUILD_WORK}/work/${IMG_BASE_NAME}/build.log" || true
+      cp -f "${BUILD_WORK}/work/${IMG_BASE_NAME}/build.log" "${DEPLOY_DIR}/pigen-internal-build.log" || true
+    fi
+  fi
+  if [[ "${USE_DOCKER}" == "1" ]] && command -v docker >/dev/null 2>&1 && [[ "${PRESERVE_CONTAINER:-0}" != "1" ]]; then
+    docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   fi
   return "${rc}"
 }
 trap capture_container_logs_on_err EXIT
 
-log_section "[4/5] Running pi-gen build"
+log_section "[4/5] Running official Debian-based pi-gen build"
 cd "${PIGEN_DIR}"
 rm -rf "${PIGEN_DIR}/deploy"
 mkdir -p "${PIGEN_DIR}/deploy"
 
 if [[ "${USE_DOCKER}" == "1" ]]; then
-  if [[ "${CONTINUE:-0}" != "1" ]]; then
-    docker rm -f pigen_work >/dev/null 2>&1 || true
+  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+
+  QEMU_ARM_PATH="$(command -v qemu-arm-static)"
+  if [[ ! -f /proc/sys/fs/binfmt_misc/register ]]; then
+    mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc || true
   fi
-  chmod +x ./build-docker.sh
-  PRESERVE_CONTAINER="${PRESERVE_CONTAINER:-0}" ./build-docker.sh
+  if ! grep -q "^interpreter ${QEMU_ARM_PATH}" /proc/sys/fs/binfmt_misc/qemu-arm* 2>/dev/null; then
+    echo ":qemu-arm-rpi:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:${QEMU_ARM_PATH}:F" > /proc/sys/fs/binfmt_misc/register 2>/dev/null || true
+  fi
+
+  case "$(uname -m)" in
+    x86_64|aarch64) BASE_IMAGE="i386/debian:bookworm" ;;
+    *) BASE_IMAGE="debian:bookworm" ;;
+  esac
+
+  echo "Building official pi-gen container image (BASE_IMAGE=${BASE_IMAGE})..."
+  docker build --build-arg "BASE_IMAGE=${BASE_IMAGE}" -t novatv-pigen "${PIGEN_DIR}"
+
+  GIT_HASH="$(git -C "${PIGEN_DIR}" rev-parse HEAD)"
+  echo "Running novatv-pigen container with mounted deploy and work volumes..."
+  docker run \
+    --name "${CONTAINER_NAME}" \
+    --privileged \
+    -v "${PIGEN_DIR}/deploy:/pi-gen/deploy" \
+    -v "${BUILD_WORK}/work:/pi-gen/work" \
+    -v "${PIGEN_DIR}/config:/config:ro" \
+    -e "GIT_HASH=${GIT_HASH}" \
+    novatv-pigen \
+    bash -e -o pipefail -c "
+      dpkg-reconfigure qemu-user-static
+      (mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc || true)
+      cd /pi-gen
+      ./build.sh -c /config
+      rsync -av work/*/build.log /pi-gen/deploy/ || true
+    "
 else
   chmod +x ./build.sh
   ./build.sh

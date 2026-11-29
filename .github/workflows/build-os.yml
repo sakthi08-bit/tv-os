@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-novatv-os:
+  build:
+    name: Build NovaTV OS ARM32 Image
     runs-on: ubuntu-24.04
     timeout-minutes: 120
 
@@ -24,6 +25,19 @@ jobs:
       - name: Checkout NovaTV OS repository
         uses: actions/checkout@v4
 
+      - name: Debug workspace directories and permissions
+        run: |
+          echo "=== Current user and workspace ==="
+          id
+          pwd
+          ls -la "${{ github.workspace }}"
+          echo "=== stage-novatv tree & permissions ==="
+          ls -laR "${{ github.workspace }}/stage-novatv"
+          echo "=== os-build, backend, public-tv permissions ==="
+          ls -laR "${{ github.workspace }}/os-build" "${{ github.workspace }}/backend" "${{ github.workspace }}/public-tv"
+          echo "=== Root scripts & config ==="
+          ls -la build-image.sh first-boot.sh kiosk.sh config packages novatv-backend.service novatv-kiosk.service
+
       - name: Setup Node.js for static UI compilation
         uses: actions/setup-node@v4
         with:
@@ -37,29 +51,133 @@ jobs:
             npm install --no-audit --no-fund
           fi
           npm run build
+          echo "=== Compiled dist/ directory ==="
+          ls -laR dist/
 
-      - name: Install host QEMU ARM32 and pi-gen export utilities
+      - name: Install host QEMU ARM32 and Docker export utilities
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-user-static binfmt-support xz-utils unzip curl git ca-certificates
           sudo update-binfmts --enable qemu-arm || true
-          which qemu-arm-static
-          ls -la /proc/sys/fs/binfmt_misc/ || true
 
-      - name: Compile NovaTV OS disk image via Docker pi-gen
+      - name: Debug host QEMU, binfmt_misc, loop devices, and Docker
+        run: |
+          which qemu-arm-static
+          ls -la /usr/bin/qemu-arm-static
+          ls -la /proc/sys/fs/binfmt_misc/ || true
+          cat /proc/sys/fs/binfmt_misc/qemu-arm* 2>/dev/null || true
+          sudo losetup -f || true
+          docker info | head -n 30
+
+      - name: Prepare official RPi-Distro/pi-gen (bookworm) context and NovaTV OS stage
         run: |
           chmod +x build-image.sh first-boot.sh kiosk.sh os-build/scripts/novatv-syshelper.sh os-build/scripts/novatv-cec-bridge.py
           chmod +x stage-novatv/prerun.sh stage-novatv/*/00-run.sh
-          sudo USE_DOCKER=1 SKIP_NPM_BUILD=1 ./build-image.sh
+          mkdir -p "${{ github.workspace }}/deploy" "${{ github.workspace }}/.pigen-work/work"
+          USE_DOCKER=1 SKIP_NPM_BUILD=1 PREPARE_ONLY=1 ./build-image.sh
 
-      - name: Verify generated disk image and checksums
+      - name: Debug prepared pi-gen staging directory and permissions
         run: |
-          test -s deploy/NovaTV-OS-PiZero2W.img.xz
-          test -s deploy/SHA256SUMS
-          test -s deploy/build-os.log
-          (cd deploy && sha256sum -c SHA256SUMS)
-          ls -lh deploy/
+          echo "=== .pigen-work/pi-gen root ==="
+          ls -la "${{ github.workspace }}/.pigen-work/pi-gen"
+          echo "=== Sanitized pi-gen config ==="
+          grep -v '^FIRST_USER_PASS=' "${{ github.workspace }}/.pigen-work/pi-gen/config"
+          echo "=== stage-novatv inside pi-gen ==="
+          ls -laR "${{ github.workspace }}/.pigen-work/pi-gen/stage-novatv"
+          echo "=== EXPORT_IMAGE markers across all stages ==="
+          ls -la "${{ github.workspace }}/.pigen-work/pi-gen"/stage*/EXPORT_IMAGE || true
+          cat "${{ github.workspace }}/.pigen-work/pi-gen/stage-novatv/EXPORT_IMAGE"
+
+      - name: Build official Debian Bookworm pi-gen Docker container
+        run: |
+          echo "Building official pi-gen container using i386/debian:bookworm (32-bit ARM host cross-build)..."
+          docker build \
+            --build-arg BASE_IMAGE=i386/debian:bookworm \
+            -t novatv-pigen \
+            "${{ github.workspace }}/.pigen-work/pi-gen"
+          docker images novatv-pigen
+
+      - name: Run official Debian pi-gen Docker container with mounted artifact volumes
+        run: |
+          set -o pipefail
+          QEMU_ARM_PATH="$(command -v qemu-arm-static)"
+          if [ ! -f /proc/sys/fs/binfmt_misc/register ]; then
+            sudo mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc || true
+          fi
+          if ! grep -q "^interpreter ${QEMU_ARM_PATH}" /proc/sys/fs/binfmt_misc/qemu-arm* 2>/dev/null; then
+            echo ":qemu-arm-rpi:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:${QEMU_ARM_PATH}:F" | sudo tee /proc/sys/fs/binfmt_misc/register >/dev/null || true
+          fi
+
+          GIT_HASH="$(git -C "${{ github.workspace }}/.pigen-work/pi-gen" rev-parse HEAD)"
+          sudo docker rm -f novatv_pigen_work >/dev/null 2>&1 || true
+
+          sudo docker run \
+            --name novatv_pigen_work \
+            --privileged \
+            -v "${{ github.workspace }}/deploy:/pi-gen/deploy" \
+            -v "${{ github.workspace }}/.pigen-work/work:/pi-gen/work" \
+            -v "${{ github.workspace }}/.pigen-work/pi-gen/config:/config:ro" \
+            -e "GIT_HASH=${GIT_HASH}" \
+            novatv-pigen \
+            bash -e -o pipefail -c '
+              trap "rsync -a /pi-gen/work/*/build.log /pi-gen/deploy/pigen-internal-build.log 2>/dev/null || true" EXIT
+              echo "=== Container OS & mount diagnostics ==="
+              cat /etc/os-release
+              ls -la /pi-gen /pi-gen/deploy /pi-gen/work /pi-gen/stage-novatv
+              dpkg-reconfigure qemu-user-static
+              (mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc || true)
+              cd /pi-gen
+              ./build.sh -c /config
+              rsync -av work/*/build.log /pi-gen/deploy/pigen-internal-build.log || true
+            ' 2>&1 | tee -a "${{ github.workspace }}/deploy/build-os.log"
+
+      - name: Fix mounted artifact ownership and package NovaTV-OS-PiZero2W.img.xz
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "${{ github.workspace }}/deploy" "${{ github.workspace }}/.pigen-work/work"
+          echo "=== Raw mounted deploy/ contents ==="
+          ls -lh "${{ github.workspace }}/deploy"
+
+          RAW_XZ="$(find "${{ github.workspace }}/deploy" -maxdepth 2 -type f -name "*.img.xz" | head -n 1 || true)"
+          RAW_IMG="$(find "${{ github.workspace }}/deploy" -maxdepth 2 -type f -name "*.img" | head -n 1 || true)"
+          RAW_ZIP="$(find "${{ github.workspace }}/deploy" -maxdepth 2 -type f -name "*.zip" | head -n 1 || true)"
+
+          if [ -n "${RAW_XZ}" ]; then
+            if [ "${RAW_XZ}" != "${{ github.workspace }}/deploy/NovaTV-OS-PiZero2W.img.xz" ]; then
+              cp -f "${RAW_XZ}" "${{ github.workspace }}/deploy/NovaTV-OS-PiZero2W.img.xz"
+            fi
+          elif [ -n "${RAW_IMG}" ]; then
+            xz -T0 -6 -c "${RAW_IMG}" > "${{ github.workspace }}/deploy/NovaTV-OS-PiZero2W.img.xz"
+          elif [ -n "${RAW_ZIP}" ]; then
+            TMP_UNZIP="$(mktemp -d)"
+            unzip -o "${RAW_ZIP}" -d "${TMP_UNZIP}"
+            EXTRACTED_IMG="$(find "${TMP_UNZIP}" -type f -name "*.img" | head -n 1 || true)"
+            test -n "${EXTRACTED_IMG}"
+            xz -T0 -6 -c "${EXTRACTED_IMG}" > "${{ github.workspace }}/deploy/NovaTV-OS-PiZero2W.img.xz"
+            rm -rf "${TMP_UNZIP}"
+          else
+            echo "Error: No image artifact (.img.xz, .img, or .zip) found in deploy/" >&2
+            exit 1
+          fi
+
+          xz -t "${{ github.workspace }}/deploy/NovaTV-OS-PiZero2W.img.xz"
+          (cd "${{ github.workspace }}/deploy" && sha256sum NovaTV-OS-PiZero2W.img.xz > SHA256SUMS && sha256sum -c SHA256SUMS)
+
+      - name: Debug output artifact directories, permissions, and logs
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "${{ github.workspace }}/deploy" || true
+          echo "=== deploy/ directory and permissions ==="
+          ls -la "${{ github.workspace }}/deploy" || true
+          echo "=== .pigen-work/work/ directory ==="
+          ls -laR "${{ github.workspace }}/.pigen-work/work" 2>/dev/null | head -n 80 || true
+          echo "=== Disk usage after build ==="
+          df -h
+          if [ -f "${{ github.workspace }}/deploy/pigen-internal-build.log" ]; then
+            echo "=== Tail of pigen-internal-build.log ==="
+            tail -n 120 "${{ github.workspace }}/deploy/pigen-internal-build.log" || true
+          fi
+          sudo docker rm -f novatv_pigen_work >/dev/null 2>&1 || true
 
       - name: Upload NovaTV-OS-PiZero2W.img.xz, SHA256SUMS, and build logs
         if: always()
@@ -70,5 +188,6 @@ jobs:
             deploy/NovaTV-OS-PiZero2W.img.xz
             deploy/SHA256SUMS
             deploy/build-os.log
+            deploy/pigen-internal-build.log
           if-no-files-found: warn
           retention-days: 30
