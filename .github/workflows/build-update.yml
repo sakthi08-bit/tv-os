@@ -26,16 +26,27 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
       - name: Install Node dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-
-      - name: Compile production frontend assets
         run: |
           START_TS=$(date +%s)
           echo "BUILD_START_TS=${START_TS}" >> "$GITHUB_ENV"
-          npm run build
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Compile production frontend assets
+        run: npm run build
 
       - name: Run syntax, TypeScript, and Chromium sandbox checks
         run: |
